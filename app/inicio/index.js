@@ -22,6 +22,8 @@ export default function InicioModulos() {
     isAuthenticated,
     can,
     mantenimientoRoute,
+    moduleError,
+    refreshModules,
   } = usePermissions();
 
   useFocusEffect(
@@ -57,6 +59,15 @@ export default function InicioModulos() {
         <Text style={styles.subtitle}>
           Elige el apartado en el que deseas trabajar.
         </Text>
+
+        {!can(PERMISSIONS.MANTENIMIENTO.ACCEDER) && !can(PERMISSIONS.RRHH.ACCEDER) && (
+          <View style={styles.card}>
+            <View style={styles.cardContent}>
+              <Text style={styles.cardTitle}>{moduleError || "Sin modulos autorizados"}</Text>
+              <Pressable onPress={refreshModules}><Text style={styles.cardDescription}>Reintentar validacion SAP</Text></Pressable>
+            </View>
+          </View>
+        )}
 
         {can(PERMISSIONS.MANTENIMIENTO.ACCEDER) &&
           mantenimientoRoute && (

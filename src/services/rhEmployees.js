@@ -21,6 +21,9 @@ export function mapearEmpleadoRH(item) {
     fullName: str(item, "FullName"),
     email: str(item, "Email"),
     shift: str(item, "Shift"),
+    personalArea: str(item, "PersonalArea"),
+    personalAreaDescription: str(item, "PersonalAreaDescription"),
+    positionCode: str(item, "PositionCode"),
     position: str(item, "Position"),
     zone: str(item, "Zone"),
     hourly: str(item, "Hourly"),
@@ -40,6 +43,9 @@ export function mapearEmpleadoRH(item) {
     // Los demás códigos SAP se conservan sin interpretar.
     relationJob: str(item, "RelationJob"),
     relationJobDescription: str(item, "RelationJobDescription"),
+    // Horario y tiempo de comida. SAP es la única fuente; sin valor fijo en la app.
+    timeFoodSchedule: str(item, "TimeFoodSchedule"),
+    timeFood: str(item, "TimeFood"),
   };
 }
 

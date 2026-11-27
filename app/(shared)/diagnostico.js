@@ -29,7 +29,7 @@ import { getSapQueueDiagnostics } from "../../src/offline/sapQueue";
 import { useAuth } from "../../src/context/AuthContext";
 import { useSapEmployee } from "../../src/context/SapEmployeeContext";
 import { usePermissions } from "../../src/core/permissions/usePermissions";
-import { puestoSap } from "../../src/core/permissions/rolePermissions";
+import { puestoSap, codigoPuestoSap } from "../../src/core/permissions/rolePermissions";
 
 const FIORI = {
   pageBg: "#F7F7F7",
@@ -286,12 +286,13 @@ export default function DiagnosticoScreen() {
   // Sesión y permisos: qué usuario, qué puesto trae SAP y a qué vista lo manda la app
   const { user: usuarioSesion } = useAuth();
   const { employee: empleadoSap, origenPerfil } = useSapEmployee() || {};
-  const { mantenimientoRoute, permissions: permisos = [] } = usePermissions();
+  const { mantenimientoRoute, permissions: permisos = [], moduleCodes = [], moduleError } = usePermissions();
   const sesionInfo = {
     correo: String(usuarioSesion?.email || usuarioSesion?.correo || usuarioSesion?.mail || "—"),
     empleado: empleadoSap ? `${empleadoSap.personalNumber || ""} ${empleadoSap.fullName || ""}`.trim() : "—",
     correoSap: empleadoSap?.email || "—",
-    puesto: empleadoSap ? `${empleadoSap.position || "(vacío)"} → ${puestoSap(empleadoSap) || "(vacío)"}` : "—",
+    puesto: empleadoSap ? `${empleadoSap.position || "(vacío)"} · código ${codigoPuestoSap(empleadoSap) || "(vacío)"}` : "—",
+    modulos: moduleError ? `Error: ${moduleError?.message || moduleError}` : (moduleCodes.join(", ") || "(ninguno)"),
     estatus: empleadoSap ? `${empleadoSap.status || "(vacío)"} ${empleadoSap.descriptionStatus || ""}`.trim() : "—",
     origen: origenPerfil || "—",
     vista: mantenimientoRoute || "Sin acceso a Mantenimiento",
@@ -1031,6 +1032,7 @@ export default function DiagnosticoScreen() {
                   danger={sesionInfo.correoSap !== "—" && sesionInfo.correoSap.toLowerCase() !== sesionInfo.correo.toLowerCase()}
                 />
                 <InfoRow label="Puesto SAP (Position)" value={sesionInfo.puesto} />
+                <InfoRow label="Módulos SAP (Z001 Mantto / Z002 RRHH)" value={sesionInfo.modulos} danger={!!moduleError || !moduleCodes.length} />
                 <InfoRow label="Estatus SAP" value={sesionInfo.estatus} danger={!String(sesionInfo.estatus).startsWith("3")} />
                 <InfoRow label="Perfil leído de" value={sesionInfo.origen} />
                 <InfoRow label="Vista asignada" value={sesionInfo.vista} />
