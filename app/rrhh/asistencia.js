@@ -1811,7 +1811,10 @@ export default function RHAsistencia() {
     </KeyboardAvoidingView>
 
     <Modal visible={!!dialog} transparent animationType="fade" onRequestClose={() => !busy && setDialog(null)}>
-      <View style={s.overlay}><View style={s.modal}>
+           <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
+        <View style={s.modal}>
         <Ionicons name="finger-print-outline" size={29} color={C.red}/>
         <Text style={s.modalTitle}>{dialog?.early ? "Confirmar salida anticipada" : `Confirmar ${MAP[dialog?.tipo]?.title?.toLowerCase() || "registro"}`}</Text>
         <Text style={s.modalText}>Modalidad: {modalidadEfectiva === "HomeOffice" ? "Home Office" : modalidadEfectiva}</Text>
@@ -1833,14 +1836,17 @@ export default function RHAsistencia() {
             <Text style={s.checkboxLabel}>¿Recuperarás el tiempo?</Text>
           </Pressable>
           <TextInput style={[s.textInput, { minHeight: 70, textAlignVertical: "top" }]}
-            value={comentario} onChangeText={setComentario} multiline
+                        value={comentario} onChangeText={setComentario} multiline
+            returnKeyType="done" submitBehavior="blurAndSubmit"
             maxLength={500} placeholder="Explica brevemente el motivo (obligatorio)"/>
         </>}
         <Btn title={busy ? "Guardando…" : (sinConexion === true ? "Guardar en el telefono" : "Confirmar registro")} icon="checkmark-circle-outline"
           disabled={busy} onPress={registrar}/>
         <Btn title="Cancelar" icon="close-outline" outline disabled={busy}
           onPress={() => setDialog(null)}/>
-      </View></View>
+              </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </Modal>
 
     {Platform.OS === "android" && !!viajePicker && <DateTimePicker

@@ -16,6 +16,7 @@ import { router } from "expo-router";
 
 import Header from "../../../src/components/Header";
 import api from "../../../src/services/api";
+import { cacheFresco, TTL } from "../../../src/offline/frescura";
 import { useAuth } from "../../../src/context/AuthContext";
 
 const BG = "#F7F7F7";
@@ -90,7 +91,7 @@ export default function EquiposSupervisorScreen() {
   const [rows, setRows] = useState([]);
   const [error, setError] = useState("");
 
-  const fetchEquipos = useCallback(async () => {
+  const fetchEquipos = useCallback(async ({ force = false } = {}) => {
     if (!email) {
       setError("No se pudo determinar el correo del supervisor desde la sesión.");
       setRows([]);
@@ -105,14 +106,19 @@ export default function EquiposSupervisorScreen() {
       const emailSafe = email.replace(/'/g, "''");
       const filter = `Mail eq '${emailSafe}'`;
 
-      const resp = await api.get(
-        "/api/odata/ZSD_CATALOGOS_SRV/EquipmentByRespSet",
-        {
-          params: { $filter: filter },
-        }
+      const data = await cacheFresco(
+        `equiposResp:${email}`,
+        TTL.CATALOGO,
+        async () =>
+          (
+            await api.get("/api/odata/ZSD_CATALOGOS_SRV/EquipmentByRespSet", {
+              params: { $filter: filter },
+            })
+          ).data,
+        { force },
       );
 
-      const list = odataResults(resp?.data);
+      const list = odataResults(data);
 
       // normaliza campos principales
       const normalized = list.map((x) => ({
@@ -176,7 +182,7 @@ export default function EquiposSupervisorScreen() {
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    fetchEquipos();
+    fetchEquipos({ force: true });
   }, [fetchEquipos]);
 
   if (loading) {

@@ -11,6 +11,10 @@ import React, {
 
 import { initDb, outboxReplaceRequestUrl } from "./db";
 import { logStorageDiagnostics } from "./storageDiagnostics";
+import { limpiarAlmacenamiento, conRescateDeEspacio } from "./limpiezaAlmacenamiento";
+import { registrar as registrarBitacora, PASO } from "./bitacora";
+import * as Application from "expo-application";
+import { Platform } from "react-native";
 import { subscribeOnline } from "./net";
 import { runOutboxSync } from "./syncEngine";
 import { processSapQueue } from "./sapQueue";
@@ -31,7 +35,7 @@ export function OfflineProvider({ children, ensureValidToken }) {
 
     (async () => {
       try {
-        await initDb();
+        await conRescateDeEspacio(() => initDb(), "initDb");
 
         await outboxReplaceRequestUrl(
           "/api/aviso-averia/sap",
@@ -50,6 +54,20 @@ export function OfflineProvider({ children, ensureValidToken }) {
             storageError?.message || storageError
           );
         }
+
+        registrarBitacora({
+          accion: "APP",
+          paso: PASO.INFO,
+          mensaje: "App iniciada",
+          extra: {
+            version: Application.nativeApplicationVersion,
+            build: Application.nativeBuildVersion,
+            so: `${Platform.OS} ${Platform.Version}`,
+          },
+        });
+
+        // Limpieza automática de caché vieja (máx. 1 vez al día, no bloquea el arranque)
+        limpiarAlmacenamiento();
 
         if (mounted) setDbReady(true);
       } catch (e) {

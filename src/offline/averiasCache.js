@@ -40,13 +40,15 @@ export async function loadAveriasListCache({ correo, startYmd, endYmd }) {
 const keyDetail = ({ averiaid }) =>
   `${PREFIX}detail:${safe(averiaid).trim()}`;
 
-export async function saveAveriaDetailCache({ averiaid, header, item, codigos }) {
+export async function saveAveriaDetailCache({ averiaid, header, item, items, textos, codigos }) {
   const k = keyDetail({ averiaid });
   const payload = {
     savedAt: Date.now(),
     averiaid: safe(averiaid).trim(),
     header: header ?? null,
     item: item ?? null,
+    items: Array.isArray(items) ? items : [],
+    textos: Array.isArray(textos) ? textos : [],
     codigos: codigos ?? null,
   };
   await AsyncStorage.setItem(k, JSON.stringify(payload));

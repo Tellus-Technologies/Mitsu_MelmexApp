@@ -20,6 +20,16 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
 import Header from "../../src/components/Header";
+import {
+  resumenBitacora,
+  consultarBitacora,
+  lineaBitacora,
+} from "../../src/offline/bitacora";
+import { getSapQueueDiagnostics } from "../../src/offline/sapQueue";
+import { useAuth } from "../../src/context/AuthContext";
+import { useSapEmployee } from "../../src/context/SapEmployeeContext";
+import { usePermissions } from "../../src/core/permissions/usePermissions";
+import { puestoSap } from "../../src/core/permissions/rolePermissions";
 
 const FIORI = {
   pageBg: "#F7F7F7",
@@ -271,8 +281,47 @@ export default function DiagnosticoScreen() {
   const [testing, setTesting] = useState(false);
   const [sharing, setSharing] = useState(false);
 
+  const [bitacora, setBitacora] = useState(null);
+
+  // Sesión y permisos: qué usuario, qué puesto trae SAP y a qué vista lo manda la app
+  const { user: usuarioSesion } = useAuth();
+  const { employee: empleadoSap, origenPerfil } = useSapEmployee() || {};
+  const { mantenimientoRoute, permissions: permisos = [] } = usePermissions();
+  const sesionInfo = {
+    correo: String(usuarioSesion?.email || usuarioSesion?.correo || usuarioSesion?.mail || "—"),
+    empleado: empleadoSap ? `${empleadoSap.personalNumber || ""} ${empleadoSap.fullName || ""}`.trim() : "—",
+    correoSap: empleadoSap?.email || "—",
+    puesto: empleadoSap ? `${empleadoSap.position || "(vacío)"} → ${puestoSap(empleadoSap) || "(vacío)"}` : "—",
+    estatus: empleadoSap ? `${empleadoSap.status || "(vacío)"} ${empleadoSap.descriptionStatus || ""}`.trim() : "—",
+    origen: origenPerfil || "—",
+    vista: mantenimientoRoute || "Sin acceso a Mantenimiento",
+    permisos: permisos.join(", ") || "—",
+  };
+
+  // Caja negra: resumen de envíos a SAP + estado de colas
+  const cargarBitacora = async () => {
+    try {
+      const resumen = await resumenBitacora({ dias: 7 });
+      let cola = null;
+      try {
+        cola = await getSapQueueDiagnostics();
+      } catch {}
+      let pdfsNoEnviados = 0;
+      try {
+        const raw = await AsyncStorage.getItem("pendingFailedSignaturePdfs:index");
+        pdfsNoEnviados = (raw ? JSON.parse(raw) : []).length;
+      } catch {}
+      const r = { resumen, cola, pdfsNoEnviados };
+      setBitacora(r);
+      return r;
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
     cargarDiagnostico();
+    cargarBitacora();
   }, []);
 
   const cargarDiagnostico = async () => {
@@ -793,10 +842,31 @@ export default function DiagnosticoScreen() {
     agregarLineaTxt(lineas, "Carga Mitsu", "Riesgo", cargaMitsu?.riesgoCarga);
     agregarLineaTxt(lineas, "Carga Mitsu", "Conclusión", cargaMitsu?.conclusion);
 
+    Object.entries(sesionInfo).forEach(([k, v]) => agregarLineaTxt(lineas, "Sesión y permisos", k, v));
     agregarLineaTxt(lineas, "Conclusión general", "Resultado", conclusionGeneral);
-    agregarLineaTxt(lineas, "Seguridad", "Nota", "No se incluyen IP, URL de API ni contenido real de órdenes/PDFs.");
+    agregarLineaTxt(lineas, "Seguridad", "Nota", "No se incluyen IP, URL de API ni contenido de PDFs/fotos. La bitácora incluye números de orden y mensajes de SAP.");
 
     return `\ufeff${lineas.join("\n")}`;
+  };
+
+  const generarTxtBitacora = async () => {
+    const b = (await cargarBitacora()) || {};
+    const r = b.resumen || {};
+    const lineas = ["", "==================== ENVÍOS A SAP (BITÁCORA) ===================="];
+    lineas.push(`Eventos últimos ${r.dias || 7} días: ${r.total || 0}`);
+    Object.entries(r.porPaso || {}).forEach(([paso, n]) => lineas.push(`  ${paso}: ${n}`));
+    lineas.push(`Cola SAP: ${b.cola?.count ?? "?"} pendientes, ${b.cola?.blocked ?? 0} bloqueados`);
+    lineas.push(`PDFs de firma NO enviados en el teléfono: ${b.pdfsNoEnviados ?? 0}`);
+    lineas.push("", "--- Sin respuesta de SAP (revisar) ---");
+    (r.colgados || []).forEach((e) => lineas.push(lineaBitacora(e)));
+    if (!(r.colgados || []).length) lineas.push("(ninguno)");
+    lineas.push("", "--- Con error / bloqueados ---");
+    (r.errores || []).forEach((e) => lineas.push(lineaBitacora(e)));
+    if (!(r.errores || []).length) lineas.push("(ninguno)");
+    lineas.push("", "--- Detalle (últimos 30 días, más reciente primero) ---");
+    const eventos = await consultarBitacora({ desde: Date.now() - 30 * 24 * 3600 * 1000, limite: 1500 });
+    eventos.forEach((e) => lineas.push(lineaBitacora(e)));
+    return lineas.join("\n");
   };
 
   const crearArchivoTxt = async (contenido) => {
@@ -862,7 +932,8 @@ export default function DiagnosticoScreen() {
         conclusionGeneral,
       });
 
-      const uri = await crearArchivoTxt(contenidoTxt);
+      const txtBitacora = await generarTxtBitacora();
+      const uri = await crearArchivoTxt(`${contenidoTxt}\n${txtBitacora}`);
 
       const disponible = await Sharing.isAvailableAsync();
 
@@ -950,6 +1021,20 @@ export default function DiagnosticoScreen() {
                     : "El dispositivo puede presentar puntos a revisar."}
                 </Text>
               </View>
+
+              <Section title="Sesión y permisos">
+                <InfoRow label="Correo de sesión" value={sesionInfo.correo} />
+                <InfoRow label="Empleado SAP" value={sesionInfo.empleado} />
+                <InfoRow
+                  label="Correo en SAP"
+                  value={sesionInfo.correoSap}
+                  danger={sesionInfo.correoSap !== "—" && sesionInfo.correoSap.toLowerCase() !== sesionInfo.correo.toLowerCase()}
+                />
+                <InfoRow label="Puesto SAP (Position)" value={sesionInfo.puesto} />
+                <InfoRow label="Estatus SAP" value={sesionInfo.estatus} danger={!String(sesionInfo.estatus).startsWith("3")} />
+                <InfoRow label="Perfil leído de" value={sesionInfo.origen} />
+                <InfoRow label="Vista asignada" value={sesionInfo.vista} />
+              </Section>
 
               <Section title="Aplicación">
                 <InfoRow label="Nombre" value={info?.appName} />
@@ -1104,6 +1189,40 @@ export default function DiagnosticoScreen() {
                 </Section>
               )}
 
+              {bitacora && (
+                <Section title="Envíos a SAP (últimos 7 días)">
+                  <InfoRow label="Eventos registrados" value={String(bitacora.resumen?.total ?? 0)} />
+                  <InfoRow label="Enviados OK" value={String((bitacora.resumen?.porPaso?.SAP_OK ?? 0) + (bitacora.resumen?.porPaso?.VERIFICADO ?? 0))} />
+                  <InfoRow
+                    label="Sin respuesta (revisar)"
+                    value={String(bitacora.resumen?.colgados?.length ?? 0)}
+                    danger={(bitacora.resumen?.colgados?.length ?? 0) > 0}
+                  />
+                  <InfoRow
+                    label="Con error / bloqueados"
+                    value={String(bitacora.resumen?.errores?.length ?? 0)}
+                    danger={(bitacora.resumen?.errores?.length ?? 0) > 0}
+                  />
+                  <InfoRow
+                    label="Cola SAP pendiente"
+                    value={`${bitacora.cola?.count ?? 0}${bitacora.cola?.blocked ? ` (${bitacora.cola.blocked} bloqueados)` : ""}`}
+                    danger={(bitacora.cola?.blocked ?? 0) > 0}
+                  />
+                  <InfoRow
+                    label="PDFs de firma sin enviar"
+                    value={String(bitacora.pdfsNoEnviados ?? 0)}
+                    danger={(bitacora.pdfsNoEnviados ?? 0) > 0}
+                  />
+                  {[...(bitacora.resumen?.colgados || []), ...(bitacora.resumen?.errores || [])]
+                    .slice(0, 6)
+                    .map((e) => (
+                      <Text key={`b-${e.id}`} style={{ fontSize: 12, color: FIORI.danger, marginTop: 6 }}>
+                        {lineaBitacora(e)}
+                      </Text>
+                    ))}
+                </Section>
+              )}
+
               <TouchableOpacity
                 style={styles.primaryButton}
                 activeOpacity={0.8}
@@ -1134,14 +1253,17 @@ export default function DiagnosticoScreen() {
                 )}
 
                 <Text style={styles.buttonText}>
-                  {sharing ? "Preparando TXT..." : "Compartir reporte TXT"}
+                  {sharing ? "Preparando reporte..." : "Compartir reporte (incluye bitácora)"}
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.lightButton}
                 activeOpacity={0.8}
-                onPress={cargarDiagnostico}
+                onPress={() => {
+                  cargarDiagnostico();
+                  cargarBitacora();
+                }}
                 disabled={testing || sharing}
               >
                 <Ionicons name="refresh-outline" size={19} color={FIORI.ink} />

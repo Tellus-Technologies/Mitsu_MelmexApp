@@ -45,6 +45,15 @@ const TILES = [
     onPress: () => router.push("/supervisor/averia"),
   },
   {
+    key: "recepciones",
+    title: "Recepción de material",
+    description: "Recibe lo que almacén te envió",
+    icon: "cube-outline",
+    accent: "#0A6ED1",
+    softColor: "#EAF3FC",
+    onPress: () => router.push("/supervisor/recepciones"),
+  },
+  {
     key: "no_mantenimiento",
     title: "No mantenimiento",
     description: "Consulta las cartas registradas",

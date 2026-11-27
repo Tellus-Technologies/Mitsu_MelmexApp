@@ -31,6 +31,24 @@ import {
   loadAveriasListCache,
   saveAveriasListCache,
 } from "../../../src/offline/averiasCache";
+// RECEPCIÓN DE MATERIAL - INICIO
+import { useFocusEffect } from "expo-router";
+import { fetchEstadoMaterialOrdenes } from "../../../src/services/recepcionesSupervisor";
+import { esReciente, TTL } from "../../../src/offline/frescura";
+import { precargarDetallesAvisos } from "../../../src/services/avisoDetallePrefetch";
+import { precargarCatalogosSupervisor } from "../../../src/services/catalogosSupervisor";
+import { fetchPrestamosAvisos, estadoPrincipal, LOAN_UI } from "../../../src/services/prestamosSupervisor";
+import { usePrestamosCola, ACTIVOS_PRE, ESTADO_PRE } from "../../../src/offline/prestamoQueue";
+import { useRecepciones, ACTIVOS as REC_ACTIVOS, ESTADO_REC } from "../../../src/offline/recepcionQueue";
+
+const MATERIAL_UI = {
+  EN_COLA: { texto: "Recepción en cola · se enviará sola", icon: "cloud-upload-outline", color: "#6B7280", bg: "#F1F3F5" },
+  REVISAR: { texto: "Recepción con error · revisar", icon: "alert-circle-outline", color: "#C62828", bg: "#FDECEC" },
+  POR_RECEPCIONAR: { texto: "Material en camino · Recepcionar", icon: "car-outline", color: "#0A6ED1", bg: "#EAF3FC" },
+  SOLICITADO: { texto: "Material solicitado a almacén", icon: "time-outline", color: "#B7791F", bg: "#FDF4E3" },
+  RECIBIDO: { texto: "Material recibido en base", icon: "checkmark-circle-outline", color: "#2E7D32", bg: "#E8F5E9" },
+};
+// RECEPCIÓN DE MATERIAL - FIN
 
 const COLORS = {
   pageBg: "#F4F6F9",
@@ -230,6 +248,8 @@ export default function NotificacionesAveriaSupervisor() {
     );
   };
 
+  // Devuelve true si se pintó algo desde caché; deja en ultimaCacheRef cuándo se guardó
+  const ultimaCacheRef = React.useRef(0);
   const loadFromCache = async () => {
     const correo = getCorreo();
     if (!correo) return false;
@@ -241,6 +261,7 @@ export default function NotificacionesAveriaSupervisor() {
     if (cached?.items?.length) {
       setAverias(cached.items);
       setCacheInfo({ savedAt: cached.savedAt });
+      ultimaCacheRef.current = Number(cached.savedAt) || 0;
       return true;
     }
     return false;
@@ -359,11 +380,103 @@ export default function NotificacionesAveriaSupervisor() {
 
   useEffect(() => {
     (async () => {
-      await loadFromCache();
+      const ok = await loadFromCache();
+      // Caché reciente: no se vuelve a llamar a SAP (el botón / jalar sí refresca)
+      if (ok && esReciente(ultimaCacheRef.current, TTL.LISTA)) {
+        setCacheInfo(null);
+        setLoading(false);
+        return;
+      }
       await fetchAverias({ silent: true });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // PRECARGA DE DETALLES - en segundo plano, sólo los que no estén frescos
+  const avisosKey = averias.map((a) => String(a?.NotifNo || "").trim()).filter(Boolean).join(",");
+  useEffect(() => {
+    if (!avisosKey) return;
+    // 1) Detalles de los avisos  2) Catálogos para crear orden (BOM, consumibles, mecánicos)
+    precargarDetallesAvisos(avisosKey.split(","))
+      .catch(() => {})
+      .then(() => precargarCatalogosSupervisor({ correo: correoCola }))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [avisosKey]);
+
+  // PRÉSTAMOS - estado por aviso (caché 10 min) + acciones en cola
+  const [prestamosPorAviso, setPrestamosPorAviso] = useState({});
+  const colaPrestamos = usePrestamosCola();
+  const cargarPrestamos = (force = false) => {
+    if (!avisosKey) return;
+    fetchPrestamosAvisos(avisosKey.split(","), { force })
+      .then((m) => setPrestamosPorAviso(m || {}))
+      .catch((e) => console.log("[PRESTAMOS] error", e?.message));
+  };
+  useEffect(() => {
+    cargarPrestamos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [avisosKey]);
+  const nPrestamosHechos = Object.values(colaPrestamos).filter((c) => c.estado === ESTADO_PRE.HECHO).length;
+  useEffect(() => {
+    if (nPrestamosHechos) cargarPrestamos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nPrestamosHechos]);
+  const prestamoUi = (notifNo) => {
+    const a = String(notifNo || "").trim().replace(/^0+(?=\d)/, "");
+    const enCola = Object.values(colaPrestamos).filter((c) => c.aviso === a);
+    if (enCola.some((c) => [ESTADO_PRE.ERROR, ESTADO_PRE.SIN_CONFIRMAR].includes(c.estado))) {
+      return { texto: "Préstamo con error · revisar", color: "#C62828", bg: "#FDECEC", icon: "alert-circle-outline" };
+    }
+    if (enCola.some((c) => ACTIVOS_PRE.includes(c.estado))) {
+      return { texto: "Préstamo en cola · se enviará solo", color: "#6B7280", bg: "#F1F3F5", icon: "cloud-upload-outline" };
+    }
+    const lista = prestamosPorAviso[a] || [];
+    const est = estadoPrincipal(lista);
+    if (!est || est === "DEVUELTO") return null; // devuelto: ya no estorba en la lista
+    return LOAN_UI[est];
+  };
+
+  // RECEPCIÓN DE MATERIAL - INICIO
+  const [materialPorOrden, setMaterialPorOrden] = useState({});
+  const colaRecepcion = useRecepciones();
+  // Estado de la cola por orden: REVISAR > EN_COLA
+  const colaPorOrden = useMemo(() => {
+    const m = {};
+    Object.values(colaRecepcion).forEach((r) => {
+      const o = String(r.orden || "").replace(/^0+(?=\d)/, "");
+      if ([ESTADO_REC.ERROR, ESTADO_REC.SIN_CONFIRMAR].includes(r.estado)) m[o] = "REVISAR";
+      else if (REC_ACTIVOS.includes(r.estado) && m[o] !== "REVISAR") m[o] = "EN_COLA";
+    });
+    return m;
+  }, [colaRecepcion]);
+  const ordenesKey = averias
+    .map((a) => String(a?.order_id || "").trim())
+    .filter(Boolean)
+    .join(",");
+
+  const cargarMaterial = (forzar = false) => {
+    const ordenes = ordenesKey ? ordenesKey.split(",") : [];
+    if (!ordenes.length) return;
+    fetchEstadoMaterialOrdenes(ordenes, {
+      forzar,
+      onParcial: (m) => setMaterialPorOrden((prev) => ({ ...prev, ...m })),
+    }).catch((e) => console.log("[MATERIAL] error", e?.message));
+  };
+
+  useEffect(() => {
+    cargarMaterial();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordenesKey]);
+
+  // Al regresar de recepcionar, refresca el estado
+  useFocusEffect(
+    React.useCallback(() => {
+      cargarMaterial();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ordenesKey])
+  );
+  // RECEPCIÓN DE MATERIAL - FIN
 
   const filtered = useMemo(() => {
     const q = query.toLowerCase().trim();
@@ -518,6 +631,50 @@ export default function NotificacionesAveriaSupervisor() {
               </Text>
             </View>
           </View>
+
+          {/* PRÉSTAMO DE REFACCIÓN */}
+          {(() => {
+            const ui = prestamoUi(item.NotifNo);
+            if (!ui) return null;
+            return (
+              <View style={[styles.materialPill, { backgroundColor: ui.bg, borderColor: ui.color }]}>
+                <Ionicons name={ui.icon} size={15} color={ui.color} />
+                <Text style={[styles.materialText, { color: ui.color }]} numberOfLines={1}>
+                  {ui.texto}
+                </Text>
+              </View>
+            );
+          })()}
+
+          {/* RECEPCIÓN DE MATERIAL - INICIO */}
+          {(() => {
+            const ordenKey = tieneOrden ? String(item.order_id).trim().replace(/^0+(?=\d)/, "") : "";
+            const enCola = ordenKey ? colaPorOrden[ordenKey] : null;
+            const mat = enCola
+              ? { estado: enCola, cantidad: 0 }
+              : ordenKey
+                ? materialPorOrden[ordenKey]
+                : null;
+            const ui = mat ? MATERIAL_UI[mat.estado] : null;
+            if (!ui) return null;
+            const accionable = ["POR_RECEPCIONAR", "REVISAR", "EN_COLA"].includes(mat.estado);
+            return (
+              <TouchableOpacity
+                activeOpacity={accionable ? 0.7 : 1}
+                disabled={!accionable}
+                onPress={() => router.push("/supervisor/recepciones")}
+                style={[styles.materialPill, { backgroundColor: ui.bg, borderColor: ui.color }]}
+              >
+                <Ionicons name={ui.icon} size={15} color={ui.color} />
+                <Text style={[styles.materialText, { color: ui.color }]} numberOfLines={1}>
+                  {ui.texto}
+                  {mat.cantidad > 1 ? ` (${mat.cantidad})` : ""}
+                </Text>
+                {accionable ? <Ionicons name="chevron-forward" size={15} color={ui.color} /> : null}
+              </TouchableOpacity>
+            );
+          })()}
+          {/* RECEPCIÓN DE MATERIAL - FIN */}
 
           {/* FMS NUEVO - INICIO */}
           {crActiva && (crActiva.estado === "ERROR" || crActiva.estado === "SIN_CONFIRMAR") ? (
@@ -684,6 +841,20 @@ export default function NotificacionesAveriaSupervisor() {
 }
 
 const styles = StyleSheet.create({
+  // RECEPCIÓN DE MATERIAL
+  materialPill: {
+    marginTop: 10,
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  materialText: { fontSize: 12, fontWeight: "800" },
+
   container: { flex: 1, backgroundColor: COLORS.pageBg },
   pageHeader: {
     paddingHorizontal: 16,

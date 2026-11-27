@@ -26,6 +26,8 @@ import {
 } from "../../../src/offline/ordenesTecnicoLocalPatch";
 import { upsertSapQueueItem, processSapQueue } from "../../../src/offline/sapQueue";
 import { buildMantenimientoHtml } from "../../../src/services/templates/buildMantenimientoHtml";
+import { reenviarPdfFirma, erroresEnvioMasivo, nombrePdfSap } from "../../../src/services/pdfFirmaSap";
+import { registrar as registrarBitacora, PASO } from "../../../src/offline/bitacora";
 import { addPageNumbersToPdfBase64 } from "../../../src/services/pdf/addPageNumbersToPdf";
 import {
   fetchEquipmentType,
@@ -1002,7 +1004,7 @@ async function savePdfCopy({ targetDir, indexKey, orderId, tempUri, fileName, cl
   const finalUri = `${targetDir}${finalFileName}`;
   await FileSystem.copyAsync({ from: tempUri, to: finalUri });
   const prev = await readJsonIndex(indexKey);
-  const item = { id: `${orderId}_${Date.now()}`, orderId: String(orderId), fileName: finalFileName, uri: finalUri, clienteEmail: String(clienteEmail || ""), clienteNombre: String(clienteNombre || ""), clienteCargo: String(clienteCargo || ""), comentarioCliente: String(comentarioCliente || ""), reason: String(reason || ""), createdAt: new Date().toISOString() };
+  const item = { id: `${orderId}_${Date.now()}`, orderId: String(orderId), fileName: finalFileName, sapFileName: String(fileName || ""), uri: finalUri, clienteEmail: String(clienteEmail || ""), clienteNombre: String(clienteNombre || ""), clienteCargo: String(clienteCargo || ""), comentarioCliente: String(comentarioCliente || ""), reason: String(reason || ""), createdAt: new Date().toISOString() };
   await writeJsonIndex(indexKey, [item, ...prev]);
   return item;
 }
@@ -1025,14 +1027,22 @@ function isTodayIso(value) {
   return d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
 }
 
+// Retención de PDFs firmados (son la evidencia de la firma del cliente):
+// - NO enviados: nunca se borran solos (solo al reenviarse bien o si el técnico los elimina).
+// - Enviados: 30 días, para poder reenviarlos si SAP no los guardó.
+const SENT_PDFS_RETENTION_DAYS = 30;
+
 async function cleanupOldPdfItems(indexKey) {
   const items = await readJsonIndex(indexKey);
+  if (indexKey !== SENT_PDFS_INDEX_KEY) return items;
+  const limite = Date.now() - SENT_PDFS_RETENTION_DAYS * 24 * 3600 * 1000;
   const keep = [];
   for (const item of items) {
-    if (isTodayIso(item?.createdAt)) keep.push(item);
+    const t = new Date(item?.createdAt || 0).getTime();
+    if (t >= limite) keep.push(item);
     else if (item?.uri) await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => {});
   }
-  await writeJsonIndex(indexKey, keep);
+  if (keep.length !== items.length) await writeJsonIndex(indexKey, keep);
   return keep;
 }
 
@@ -1325,7 +1335,7 @@ export default function PendienteFirmaIndex() {
     const items = await cleanupOldPdfItems(PENDING_PDFS_INDEX_KEY);
     const validItems = [];
     for (const item of items) {
-      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists && isTodayIso(item.createdAt)) validItems.push(item); } catch {}
+      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists) validItems.push(item); } catch {}
     }
     if (validItems.length !== items.length) await writeFailedPdfsIndex(validItems);
     setFailedPdfs(validItems);
@@ -1335,11 +1345,55 @@ export default function PendienteFirmaIndex() {
     const items = await cleanupOldPdfItems(SENT_PDFS_INDEX_KEY);
     const validItems = [];
     for (const item of items) {
-      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists && isTodayIso(item.createdAt)) validItems.push(item); } catch {}
+      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists) validItems.push(item); } catch {}
     }
     if (validItems.length !== items.length) await writeSentPdfsIndex(validItems);
     setSentPdfs(validItems);
   }, []);
+
+  // Reenvía SOLO el PDF de una orden a SAP (no toca estatus). Sirve cuando el estatus
+  // sí llegó pero el PDF no quedó en SAP, o cuando el envío falló.
+  const [reenviandoId, setReenviandoId] = useState(null);
+  const reenviarPdf = useCallback(async (item, desdeNoEnviados) => {
+    if (!item?.uri || reenviandoId) return;
+    const net = await NetInfo.fetch();
+    if (!(net?.isConnected && net?.isInternetReachable !== false)) {
+      Alert.alert("Sin conexión", "Conéctate a internet para reenviar el PDF a SAP.");
+      return;
+    }
+    if (!(await ensureValidToken())) return;
+    setReenviandoId(item.id);
+    try {
+      registrarBitacora({ accion: "FIRMA_REENVIO", paso: PASO.ENVIANDO, orden: item.orderId, ref: item.id, archivo: item.uri });
+      await reenviarPdfFirma({ orderId: item.orderId, uri: item.uri, fileName: nombrePdfSap(item) });
+      registrarBitacora({ accion: "FIRMA_REENVIO", paso: PASO.SAP_OK, orden: item.orderId, ref: item.id, archivo: item.uri });
+      const ahora = new Date().toISOString();
+      if (desdeNoEnviados) {
+        // Pasa a "enviados" (misma copia del archivo) y sale de "no enviados"
+        const enviados = await readSentPdfsIndex();
+        await writeSentPdfsIndex([{ ...item, reason: "", reenviadoEn: ahora }, ...enviados]);
+        const noEnviados = await readFailedPdfsIndex();
+        await writeFailedPdfsIndex(noEnviados.filter((x) => x.id !== item.id));
+      } else {
+        const enviados = await readSentPdfsIndex();
+        await writeSentPdfsIndex(enviados.map((x) => (x.id === item.id ? { ...x, reenviadoEn: ahora } : x)));
+      }
+      await loadSentPdfs();
+      await loadFailedPdfs();
+      Alert.alert("PDF reenviado", `El PDF de la orden ${item.orderId} se envió a SAP.`);
+    } catch (e) {
+      const msg = getSapErrorDetail(e, e?.message || "No se pudo reenviar el PDF.");
+      registrarBitacora({ accion: "FIRMA_REENVIO", paso: PASO.SAP_ERROR, orden: item.orderId, ref: item.id, mensaje: msg });
+      if (desdeNoEnviados) {
+        const noEnviados = await readFailedPdfsIndex();
+        await writeFailedPdfsIndex(noEnviados.map((x) => (x.id === item.id ? { ...x, reason: msg } : x)));
+        await loadFailedPdfs();
+      }
+      Alert.alert("No se pudo reenviar", msg);
+    } finally {
+      setReenviandoId(null);
+    }
+  }, [ensureValidToken, loadFailedPdfs, loadSentPdfs, reenviandoId]);
 
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -1597,8 +1651,10 @@ export default function PendienteFirmaIndex() {
                     WorkOrderUserStatusSet: [{ UserStText: "0300", Langu: "ES", Inactive: "" }, { UserStText: "0400", Langu: "ES", Inactive: "X" }],
                     Attachments: [{ DocId: orderId, FileName: fileName, MimeType: "application/pdf", Base64: pdfResult.base64 }],
                   });
+                  registrarBitacora({ accion: "FIRMA", paso: PASO.GUARDADO, orden: orderId, mensaje: "PDF firmado generado", archivo: fileName });
                   setSendProgress((p) => ({ ...p, done: p.done + 1, current: `PDF listo #${orderId}` }));
                 } catch (err) {
+                  registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: orderId, mensaje: `No se pudo armar el PDF: ${getSapErrorDetail(err, "Fallo armando orden.")}` });
                   results.push({ orderId, ok: false, msg: getSapErrorDetail(err, "Fallo armando orden."), fileName: "", uri: "" });
                   setSendProgress((p) => ({ ...p, done: p.done + 1 }));
                 }
@@ -1651,17 +1707,32 @@ export default function PendienteFirmaIndex() {
                 await loadSentPdfs();
               } else {
                 try {
-                  await api.post(workOrderBulkEndpoint, bulkPayload, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+                  toWorkOrders.forEach((w) => registrarBitacora({ accion: "FIRMA", paso: PASO.ENVIANDO, orden: w?.OrderId, ref: bulkPayload.BulkId, extra: { ordenes: toWorkOrders.length } }));
+                  const bulkRes = await api.post(workOrderBulkEndpoint, bulkPayload, { headers: token ? { Authorization: `Bearer ${token}` } : undefined, timeout: 300000 });
+                  // SAP puede responder 200 y aun así rechazar alguna orden o su PDF: se revisa el Return
+                  const { porOrden: erroresSap, generales } = erroresEnvioMasivo(bulkRes?.data, toWorkOrders.map((w) => w?.OrderId));
+                  if (generales.length) console.log("[PENDIENTE_FIRMA][BULK] Mensajes SAP sin orden:", generales);
                   for (const item of toWorkOrders) {
                     const orderId = String(item?.OrderId || "").trim();
                     const tempPdf = tempPdfsByOrder[orderId];
+                    const errSap = erroresSap[orderId.replace(/^0+(?=\d)/, "")];
+                    if (errSap) {
+                      registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: orderId, ref: bulkPayload.BulkId, mensaje: errSap });
+                      let failedPdfItem = null;
+                      if (tempPdf?.tempUri) { failedPdfItem = await saveFailedSignaturePdf({ ...tempPdf, reason: errSap }); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
+                      results.push({ orderId, ok: false, msg: `SAP: ${errSap}`, fileName: failedPdfItem?.fileName || tempPdf?.fileName || "", uri: failedPdfItem?.uri || "" });
+                      continue;
+                    }
                     let sentPdfItem = null;
                     if (tempPdf?.tempUri) { sentPdfItem = await saveSentSignaturePdf(tempPdf); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
+                    registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_OK, orden: orderId, ref: bulkPayload.BulkId, archivo: sentPdfItem?.uri || tempPdf?.fileName });
                     results.push({ orderId, ok: true, msg: "Enviado a SAP.", fileName: sentPdfItem?.fileName || tempPdf?.fileName || "", uri: sentPdfItem?.uri || "" });
                   }
                   await loadSentPdfs();
+                  await loadFailedPdfs();
                 } catch (sendErr) {
                   const msg = getSapErrorDetail(sendErr, "No se pudo enviar el paquete a SAP.");
+                  toWorkOrders.forEach((w) => registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: w?.OrderId, ref: bulkPayload.BulkId, mensaje: msg }));
                   for (const item of toWorkOrders) {
                     const orderId = String(item?.OrderId || "").trim();
                     const tempPdf = tempPdfsByOrder[orderId];
@@ -2068,18 +2139,20 @@ export default function PendienteFirmaIndex() {
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCardLarge, { maxHeight: "88%" }]}>
             <Text style={styles.modalTitle}>PDFs enviados / generados</Text>
-            <Text style={styles.modalSub}>Solo se muestran PDFs enviados o generados hoy.</Text>
+            <Text style={styles.modalSub}>PDFs de los últimos 30 días. Si alguno no aparece en SAP, usa "Reenviar".</Text>
             <ScrollView style={{ marginTop: 12, maxHeight: 460 }}>
               {sentPdfs.length === 0 ? (
-                <View style={styles.emptyMiniBox}><Ionicons name="document-outline" size={30} color={FIORI.textMuted} /><Text style={styles.emptyMiniTitle}>No hay PDFs enviados de hoy.</Text></View>
+                <View style={styles.emptyMiniBox}><Ionicons name="document-outline" size={30} color={FIORI.textMuted} /><Text style={styles.emptyMiniTitle}>No hay PDFs enviados en los últimos 30 días.</Text></View>
               ) : (
                 sentPdfs.map((item) => (
                   <View key={item.id} style={styles.resultCard}>
                     <View style={styles.resultHeader}><Text style={styles.resultTitle}>Orden #{item.orderId}</Text><View style={[styles.resultBadge, styles.resultBadgeOk]}><Text style={[styles.resultBadgeText, { color: FIORI.ok }]}>DISPONIBLE</Text></View></View>
                     <Text style={styles.previewOrderText}>Archivo: {item.fileName}</Text>
                     <Text style={styles.previewOrderText}>Cliente: {item.clienteNombre || "—"}</Text>
+                    <Text style={styles.previewOrderText}>Generado: {new Date(item.createdAt).toLocaleString("es-MX")}{item.reenviadoEn ? ` · Reenviado: ${new Date(item.reenviadoEn).toLocaleString("es-MX")}` : ""}</Text>
                     <View style={styles.cardActionsRow}>
                       <TouchableOpacity style={styles.miniPrimaryBtn} onPress={() => sharePdfItem(item)}><Ionicons name="share-social-outline" size={16} color="#fff" style={{ marginRight: 5 }} /><Text style={styles.miniPrimaryBtnText}>Compartir</Text></TouchableOpacity>
+                      <TouchableOpacity style={[styles.miniPrimaryBtn, reenviandoId === item.id && { opacity: 0.6 }]} disabled={!!reenviandoId} onPress={() => reenviarPdf(item, false)}><Ionicons name="cloud-upload-outline" size={16} color="#fff" style={{ marginRight: 5 }} /><Text style={styles.miniPrimaryBtnText}>{reenviandoId === item.id ? "Enviando..." : "Reenviar"}</Text></TouchableOpacity>
                       <TouchableOpacity style={styles.miniDangerBtn} onPress={() => { Alert.alert("Eliminar PDF", `¿Eliminar el PDF de la orden ${item.orderId}?`, [{ text: "Cancelar", style: "cancel" }, { text: "Eliminar", style: "destructive", onPress: async () => { await deletePdfItem(item, SENT_PDFS_INDEX_KEY); await loadSentPdfs(); } }]); }}><Ionicons name="trash-outline" size={16} color={FIORI.danger} style={{ marginRight: 5 }} /><Text style={styles.miniDangerBtnText}>Eliminar</Text></TouchableOpacity>
                     </View>
                   </View>
@@ -2098,20 +2171,22 @@ export default function PendienteFirmaIndex() {
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCardLarge, { maxHeight: "88%" }]}>
             <Text style={styles.modalTitle}>PDFs pendientes / no enviados</Text>
-            <Text style={styles.modalSub}>Solo se muestran PDFs pendientes generados hoy.</Text>
+            <Text style={styles.modalSub}>No se borran hasta que se envíen a SAP. Usa "Reenviar" cuando tengas internet.</Text>
             <ScrollView style={{ marginTop: 12, maxHeight: 460 }}>
               {failedPdfs.length === 0 ? (
-                <View style={styles.emptyMiniBox}><Ionicons name="checkmark-circle-outline" size={30} color={FIORI.ok} /><Text style={styles.emptyMiniTitle}>No hay PDFs pendientes de hoy.</Text></View>
+                <View style={styles.emptyMiniBox}><Ionicons name="checkmark-circle-outline" size={30} color={FIORI.ok} /><Text style={styles.emptyMiniTitle}>No hay PDFs pendientes.</Text></View>
               ) : (
                 failedPdfs.map((item) => (
                   <View key={item.id} style={styles.resultCard}>
                     <View style={styles.resultHeader}><Text style={styles.resultTitle}>Orden #{item.orderId}</Text><View style={[styles.resultBadge, styles.resultBadgeError]}><Text style={[styles.resultBadgeText, { color: FIORI.danger }]}>PENDIENTE</Text></View></View>
                     <Text style={styles.previewOrderText}>Archivo: {item.fileName}</Text>
                     <Text style={styles.previewOrderText}>Cliente: {item.clienteNombre || "—"}</Text>
+                    <Text style={styles.previewOrderText}>Generado: {new Date(item.createdAt).toLocaleString("es-MX")}{item.reenviadoEn ? ` · Reenviado: ${new Date(item.reenviadoEn).toLocaleString("es-MX")}` : ""}</Text>
                     <Text style={styles.previewOrderText}>Motivo: {item.reason || "No se pudo enviar a SAP"}</Text>
                     <View style={styles.cardActionsRow}>
                       <TouchableOpacity style={styles.miniPrimaryBtn} onPress={() => sharePdfItem(item)}><Ionicons name="share-social-outline" size={16} color="#fff" style={{ marginRight: 5 }} /><Text style={styles.miniPrimaryBtnText}>Compartir</Text></TouchableOpacity>
-                      <TouchableOpacity style={styles.miniDangerBtn} onPress={() => { Alert.alert("Eliminar PDF", `¿Eliminar el PDF de la orden ${item.orderId}?`, [{ text: "Cancelar", style: "cancel" }, { text: "Eliminar", style: "destructive", onPress: async () => { await deletePdfItem(item, PENDING_PDFS_INDEX_KEY); await loadFailedPdfs(); } }]); }}><Ionicons name="trash-outline" size={16} color={FIORI.danger} style={{ marginRight: 5 }} /><Text style={styles.miniDangerBtnText}>Eliminar</Text></TouchableOpacity>
+                      <TouchableOpacity style={[styles.miniPrimaryBtn, reenviandoId === item.id && { opacity: 0.6 }]} disabled={!!reenviandoId} onPress={() => reenviarPdf(item, true)}><Ionicons name="cloud-upload-outline" size={16} color="#fff" style={{ marginRight: 5 }} /><Text style={styles.miniPrimaryBtnText}>{reenviandoId === item.id ? "Enviando..." : "Reenviar"}</Text></TouchableOpacity>
+                      <TouchableOpacity style={styles.miniDangerBtn} onPress={() => { Alert.alert("Eliminar PDF", `Este PDF NO ha llegado a SAP y es la evidencia de la firma del cliente.\n\n¿Eliminar el PDF de la orden ${item.orderId}?`, [{ text: "Cancelar", style: "cancel" }, { text: "Eliminar", style: "destructive", onPress: async () => { registrarBitacora({ accion: "FIRMA", paso: PASO.DESCARTADO, orden: item.orderId, ref: item.id, mensaje: "El técnico eliminó un PDF NO enviado", archivo: item.uri }); await deletePdfItem(item, PENDING_PDFS_INDEX_KEY); await loadFailedPdfs(); } }]); }}><Ionicons name="trash-outline" size={16} color={FIORI.danger} style={{ marginRight: 5 }} /><Text style={styles.miniDangerBtnText}>Eliminar</Text></TouchableOpacity>
                     </View>
                   </View>
                 ))

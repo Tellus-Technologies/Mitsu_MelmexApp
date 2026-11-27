@@ -32,6 +32,7 @@ import {
   fetchOperacionesSupervisor,
 } from "../../../src/services/operacionesSupervisor";
 import api from "../../../src/services/api";
+import { cacheFresco, TTL } from "../../../src/offline/frescura";
 
 /* ====================== Helpers de fecha UI ====================== */
 const atStartOfDay = (d) => {
@@ -168,6 +169,11 @@ function formatSapMsAsDMY(ms) {
    Catálogo de estatus
    ========================= */
 async function fetchStatusCatalogMap() {
+  // Catálogo: se pide una vez al día
+  return cacheFresco("catalogo:statusOrden:CS000001", TTL.CATALOGO, fetchStatusCatalogMapOnline);
+}
+
+async function fetchStatusCatalogMapOnline() {
   const url =
     "/api/odata/ZSD_CATALOGOS_SRV/StatusWorkOrderSet?$filter=" +
     encodeURIComponent("Stsma eq 'CS000001'") +
@@ -569,9 +575,6 @@ export default function ListaOrdenesSupervisor() {
 
     (async () => {
       try {
-        const online = await isOnline();
-        if (!online) return;
-
         setLoadingCatalog(true);
         const map = await fetchStatusCatalogMap();
 
@@ -622,7 +625,7 @@ export default function ListaOrdenesSupervisor() {
          * la caché exacta de ese rango. Si nunca se consultó antes,
          * simplemente regresará un arreglo vacío.
          */
-        const data = await fetchOrdenesSupervisor(sStr, eStr, "range");
+        const data = await fetchOrdenesSupervisor(sStr, eStr, "range", { force });
 
         if (currentRequestId !== requestIdRef.current) return;
 

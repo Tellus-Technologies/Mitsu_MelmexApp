@@ -2,6 +2,7 @@
 // Creación de órdenes de mantenimiento "guardar primero, enviar después".
 // Una creación por aviso. El estado cambia cuando SAP responde y la app lo ve.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { registrar as registrarBitacora, PASO } from "./bitacora";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState } from "react-native";
 import { useEffect, useState } from "react";
@@ -88,8 +89,29 @@ const parchear = (id, cambios) =>
   mutar((m) => {
     if (!m[id]) return null;
     m[id] = { ...m[id], ...cambios, actualizadoEn: Date.now() };
+    if (cambios?.estado) bitacoraCola(m[id], cambios);
     return m[id];
   });
+
+// Bitácora: cada cambio de estado de la cola queda registrado (caja negra)
+function bitacoraCola(it, cambios = {}) {
+  const pasoPorEstado = {
+    PENDIENTE: PASO.ENCOLADO,
+    ENVIANDO: PASO.ENVIANDO,
+    CONFIRMANDO: PASO.VERIFICANDO,
+    HECHO: PASO.VERIFICADO,
+    ERROR: PASO.SAP_ERROR,
+    SIN_CONFIRMAR: PASO.BLOQUEADO,
+  };
+  registrarBitacora({
+    accion: "CREAR_ORDEN",
+    paso: pasoPorEstado[it?.estado] || it?.estado,
+    orden: it?.orden || it?.aviso || it?.avisoId || null,
+    ref: it?.id,
+    mensaje: cambios?.error || (cambios?.documento ? `Documento ${cambios.documento}` : null),
+    extra: { estado: it?.estado, intentos: it?.intentos, accion: it?.accion },
+  });
+}
 
 export async function leerCreaciones() {
   return { ...(await leer()) };
@@ -137,6 +159,7 @@ export function encolarCreacion({ avisoId, payload, resumen }) {
       error: null,
       orderId: null,
     };
+    bitacoraCola(m[id]);
     return { ok: true, item: m[id] };
   });
 }

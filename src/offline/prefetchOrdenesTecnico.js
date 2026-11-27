@@ -19,6 +19,7 @@ import {
   getOrdenesTecnicoDetailCacheUsage,
   areOrdenTecnicoDetailWritesBlocked,
 } from "./ordenesTecnicoCache";
+import { precargarComponentesTecnico } from "./componentesTecnicoCache";
 
 /*
  * Evita que varias partes de la aplicación ejecuten
@@ -1374,6 +1375,9 @@ export function prefetchOrdenesTecnicoDetalles(
           "[prefetch] Precarga terminada:",
           result,
         );
+
+        // Materiales por operación de las órdenes por trabajar (segundo plano)
+        void precargarComponentesTecnico().catch(() => {});
 
         return result;
       })

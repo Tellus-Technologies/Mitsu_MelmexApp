@@ -76,6 +76,11 @@ import {
   buildWorkOrderBulkId,
   getDeviceModelForBulkId,
 } from "../../../../src/utils/workOrderBulkId";
+import {
+  guardarComponentes,
+  cargarComponentes,
+  componentesFrescos,
+} from "../../../../src/offline/componentesTecnicoCache";
 
 /* ====================== Paleta SAP Fiori (Horizon) ====================== */
 const FIORI = {
@@ -2443,25 +2448,15 @@ export default function DetalleOrden() {
       setLoading(false);
     }
   };
-  const COMPONENTS_KEY = (orderId, activity) =>
-    `orderComponents:${orderId}:${activity}`;
-
+  // Componentes por operación: caché compartida con la precarga en segundo plano
   async function saveOfflineComponents(orderId, activity, data) {
     try {
-      await AsyncStorage.setItem(
-        COMPONENTS_KEY(orderId, activity),
-        JSON.stringify(Array.isArray(data) ? data : []),
-      );
+      await guardarComponentes(orderId, activity, data);
     } catch {}
   }
 
   async function loadOfflineComponents(orderId, activity) {
-    try {
-      const raw = await AsyncStorage.getItem(COMPONENTS_KEY(orderId, activity));
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
+    return cargarComponentes(orderId, activity);
   }
   const openComponentsModal = async (op) => {
     try {
@@ -2482,6 +2477,12 @@ export default function DetalleOrden() {
       const isOnline = !!(
         net?.isConnected && net?.isInternetReachable !== false
       );
+
+      // Precargados y vigentes (1 h): se muestran sin ir a SAP
+      if (await componentesFrescos(Orderid, Activity)) {
+        setCompList(await loadOfflineComponents(Orderid, Activity));
+        return;
+      }
 
       if (isOnline) {
         const res = await api.get(

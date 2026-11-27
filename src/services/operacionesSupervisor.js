@@ -3,9 +3,10 @@ import api from "./api";
 import { cacheGet, cacheSet } from "../offline/db";
 import { cacheKeys } from "../offline/keys";
 import { isOnline } from "../offline/net";
+import { esReciente, TTL } from "../offline/frescura";
 
 /** Encabezado/Detalle de orden (SAP) */
-export async function fetchOrdenDetalleSupervisor(orderid) {
+export async function fetchOrdenDetalleSupervisor(orderid, { force = false } = {}) {
   const oidRaw = String(orderid || "").trim();
   const oid = encodeURIComponent(oidRaw);
   const key = cacheKeys.ordenDetalle(oidRaw);
@@ -13,6 +14,7 @@ export async function fetchOrdenDetalleSupervisor(orderid) {
   // 1) cache first
   const cached = await cacheGet(key);
   const cachedObj = cached?.value ?? null;
+  if (!force && cachedObj && esReciente(cached?.updatedAt, TTL.DETALLE)) return cachedObj;
 
   // 2) offline -> cache
   const online = await isOnline();
@@ -30,13 +32,14 @@ export async function fetchOrdenDetalleSupervisor(orderid) {
 }
 
 /** Operaciones (SAP) */
-export async function fetchOperacionesSupervisor(orderid) {
+export async function fetchOperacionesSupervisor(orderid, { force = false } = {}) {
   const oidRaw = String(orderid || "").trim();
   const oid = encodeURIComponent(oidRaw);
   const key = cacheKeys.operaciones(oidRaw);
 
   const cached = await cacheGet(key);
   const cachedArr = Array.isArray(cached?.value) ? cached.value : [];
+  if (!force && Array.isArray(cached?.value) && esReciente(cached?.updatedAt, TTL.DETALLE)) return cachedArr;
 
   const online = await isOnline();
   if (!online) return cachedArr;

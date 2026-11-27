@@ -1,6 +1,24 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import * as FileSystem from "expo-file-system/legacy";
+import { registrar as registrarBitacora, PASO } from "./bitacora";
+
+// Nombre legible de la acción para la bitácora
+function accionBitacora(item) {
+  const t = String(item?.type || "").toUpperCase();
+  const ep = String(item?.endpoint || "");
+  if (t === "STATUS") return "ESTATUS";
+  if (t === "CONFIRMATIONS") return "NOTIFICACION";
+  if (t.includes("PENDIENTE_FIRMA")) return "FIRMA";
+  if (t === "PDF") return "PDF";
+  if (t === "AVISO_AVERIA_CREATE") return "AVISO";
+  if (/riesgo|tbm/i.test(ep)) return "TBM";
+  if (/WorkOrderBulkSet/i.test(ep)) return "ENVIO_MASIVO";
+  return t || "COLA_SAP";
+}
+function refBitacora(item) {
+  return item?.payload?.BulkId || item?.dedupeKey || item?.key || item?.id || null;
+}
 
 const QUEUE_KEY = "sapQueue:v3";
 const STATUS_ACK_KEY = "sapQueue:statusAck:v1";
@@ -867,7 +885,7 @@ async function logSapQueueDiagnostics(label) {
   }
 }
 
-export async function upsertSapQueueItem({
+async function upsertSapQueueItemInterno({
   type,
   orderId,
   endpoint,
@@ -1374,6 +1392,14 @@ async function processSapQueueOnce({
        * Items viejos:
        * Base64 inline -> se conserva y se envía como antes.
        */
+      registrarBitacora({
+        accion: accionBitacora(item),
+        paso: PASO.ENVIANDO,
+        orden: item?.orderId,
+        ref: refBitacora(item),
+        extra: { intento: tries + 1 },
+      });
+
       const sendPayload =
         await hydratePayloadFromLocalFiles(
           item?.payload,
@@ -1492,6 +1518,13 @@ async function processSapQueueOnce({
         }
       }
 
+      registrarBitacora({
+        accion: accionBitacora(item),
+        paso: PASO.SAP_OK,
+        orden: item?.orderId,
+        ref: refBitacora(item),
+      });
+
       await registerSuccessfulStatusItem(
         item,
       );
@@ -1508,6 +1541,13 @@ async function processSapQueueOnce({
         "SAP_QUEUE_LOCAL_FILE_MISSING";
 
       if (localFileMissing) {
+        registrarBitacora({
+          accion: accionBitacora(item),
+          paso: PASO.BLOQUEADO,
+          orden: item?.orderId,
+          ref: refBitacora(item),
+          mensaje: error?.message || "Falta archivo local requerido.",
+        });
         keep.push(
           makeBlockedQueueItem(
             item,
@@ -1562,6 +1602,15 @@ async function processSapQueueOnce({
       };
 
       keep.push(nextItem);
+
+      registrarBitacora({
+        accion: accionBitacora(item),
+        paso: reachedMax ? PASO.BLOQUEADO : PASO.SAP_ERROR,
+        orden: item?.orderId,
+        ref: refBitacora(item),
+        mensaje: `${error?.response?.status ? `HTTP ${error.response.status} - ` : ""}${error?.message || "error"}`,
+        extra: { intento: nextTries },
+      });
 
       if (reachedMax) {
         blocked++;
@@ -1937,4 +1986,28 @@ export async function clearSapQueue() {
     releasedLocalFiles:
       candidateUris.size,
   };
+}
+
+/** Encola en la cola SAP y deja constancia en la bitácora */
+export async function upsertSapQueueItem(args = {}) {
+  try {
+    const item = await upsertSapQueueItemInterno(args);
+    registrarBitacora({
+      accion: accionBitacora(item || args),
+      paso: PASO.ENCOLADO,
+      orden: (item || args)?.orderId,
+      ref: refBitacora(item || args),
+      extra: { tipo: args?.type, endpoint: args?.endpoint },
+    });
+    return item;
+  } catch (e) {
+    registrarBitacora({
+      accion: accionBitacora(args),
+      paso: PASO.SAP_ERROR,
+      orden: args?.orderId,
+      ref: args?.dedupeKey || args?.payload?.BulkId || null,
+      mensaje: `No se pudo encolar: ${e?.message || e}`,
+    });
+    throw e;
+  }
 }

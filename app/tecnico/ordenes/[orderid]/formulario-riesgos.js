@@ -63,6 +63,8 @@ import {
 import {
   loadOrdenTecnicoDetail,
   saveOrdenTecnicoDetail,
+  isCacheFresh,
+  ORDENES_CACHE_TTL_MS,
 } from "../../../../src/offline/ordenesTecnicoCache";
 
 // FMS NUEVO - INICIO
@@ -987,6 +989,17 @@ export default function FormularioRiesgosScreen() {
             );
           }
 
+          return;
+        }
+
+        // Detalle precargado y vigente (1 h) con dirección y equipo: no se vuelve a pedir a SAP
+        if (
+          cachedData?.Orderid &&
+          isCacheFresh(cached?.updatedAt, ORDENES_CACHE_TTL_MS) &&
+          safeStr(cachedData?.direccion) &&
+          getEquipmentTypeFromOrder(cachedData)
+        ) {
+          console.log("[TBM] Usando detalle vigente de caché:", orderid);
           return;
         }
 

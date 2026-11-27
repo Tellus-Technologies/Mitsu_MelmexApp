@@ -18,6 +18,15 @@ import * as Crypto from "expo-crypto";
 import Constants from "expo-constants";
 
 import { authGet, authSet, authDel } from "../offline/db";
+import { conRescateDeEspacio } from "../offline/limpiezaAlmacenamiento";
+import { setUsuarioBitacora, registrar as registrarBitacora, PASO } from "../offline/bitacora";
+
+// Escrituras de sesión con rescate: si el teléfono marca "almacenamiento lleno",
+// se libera caché reconstruible y se reintenta (así nunca hay que reinstalar).
+const AS_SESION = {
+  setItem: (k, v) => conRescateDeEspacio(() => AsyncStorage.setItem(k, v), `sesion:${k}`),
+};
+const authSetSeguro = (k, v) => conRescateDeEspacio(() => authSet(k, v), `auth_kv:${k}`);
 import { isOnline } from "../offline/net";
 import * as Linking from "expo-linking";
 
@@ -117,6 +126,12 @@ function arrayBufferToBase64(buffer) {
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
+  // Bitácora: cada evento queda con el usuario de la sesión
+  useEffect(() => {
+    const correo = String(user?.email || user?.correo || user?.mail || "").trim();
+    setUsuarioBitacora(correo);
+    if (correo) registrarBitacora({ accion: "SESION", paso: PASO.INFO, mensaje: "Sesión activa" });
+  }, [user?.email, user?.correo, user?.mail]);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [offlineMode, setOfflineMode] = useState(false);
@@ -378,14 +393,14 @@ export const AuthProvider = ({ children }) => {
       setToken(accessToken);
       setOfflineMode(false);
 
-      await AsyncStorage.setItem("token", accessToken);
-      await AsyncStorage.setItem("token_expires_at", String(expAt));
+      await AS_SESION.setItem("token", accessToken);
+      await AS_SESION.setItem("token_expires_at", String(expAt));
 
-      await authSet("access_token", accessToken);
-      await authSet("expires_at", String(expAt));
+      await authSetSeguro("access_token", accessToken);
+      await authSetSeguro("expires_at", String(expAt));
 
       if (tokenResult?.refreshToken) {
-        await authSet("refresh_token", tokenResult.refreshToken);
+        await authSetSeguro("refresh_token", tokenResult.refreshToken);
       }
 
       /*
@@ -393,12 +408,12 @@ export const AuthProvider = ({ children }) => {
       */
       const localSessionUntil = getLocalSessionUntilMs();
 
-      await AsyncStorage.setItem(
+      await AS_SESION.setItem(
         "local_session_until",
         String(localSessionUntil)
       );
 
-      await authSet("local_session_until", String(localSessionUntil));
+      await authSetSeguro("local_session_until", String(localSessionUntil));
 
       return { ok: true, accessToken, expiresAt: expAt };
     } catch (e) {
@@ -437,7 +452,7 @@ export const AuthProvider = ({ children }) => {
       if (!graphAccessToken) return null;
 
       if (tokenResult?.refreshToken) {
-        await authSet("refresh_token", tokenResult.refreshToken);
+        await authSetSeguro("refresh_token", tokenResult.refreshToken);
       }
 
       return graphAccessToken;
@@ -456,7 +471,8 @@ export const AuthProvider = ({ children }) => {
       if (!graphToken) return null;
 
       const res = await fetch(
-        "https://graph.microsoft.com/v1.0/me/photo/$value",
+        // Foto en miniatura (120x120 ≈ 5 KB). La original pesaba ~1.9 MB y llenaba el almacenamiento
+        "https://graph.microsoft.com/v1.0/me/photos/120x120/$value",
         {
           method: "GET",
           headers: {
@@ -520,6 +536,16 @@ export const AuthProvider = ({ children }) => {
 
         const parsedUser = JSON.parse(storedUser);
 
+        // Foto vieja en tamaño completo (~1.9 MB): se descarta para liberar espacio.
+        // Se vuelve a bajar en miniatura en el siguiente inicio de sesión.
+        if (typeof parsedUser?.photo === "string" && parsedUser.photo.length > 300000) {
+          parsedUser.photo = null;
+          const compacto = JSON.stringify(parsedUser);
+          AsyncStorage.setItem("user", compacto).catch(() => {});
+          authSet("user_json", compacto).catch(() => {});
+          console.log("[AUTH] Foto de perfil pesada descartada para liberar espacio");
+        }
+
         /*
           Caso 1:
           Hay token y todavía no venció.
@@ -539,12 +565,12 @@ export const AuthProvider = ({ children }) => {
           if (!localSessionUntil) {
             const newLocalSessionUntil = getLocalSessionUntilMs();
 
-            await AsyncStorage.setItem(
+            await AS_SESION.setItem(
               "local_session_until",
               String(newLocalSessionUntil)
             );
 
-            await authSet(
+            await authSetSeguro(
               "local_session_until",
               String(newLocalSessionUntil)
             );
@@ -630,12 +656,12 @@ export const AuthProvider = ({ children }) => {
           if (!finalLocalSessionUntil) {
             finalLocalSessionUntil = getLocalSessionUntilMs();
 
-            await AsyncStorage.setItem(
+            await AS_SESION.setItem(
               "local_session_until",
               String(finalLocalSessionUntil)
             );
 
-            await authSet(
+            await authSetSeguro(
               "local_session_until",
               String(finalLocalSessionUntil)
             );
@@ -969,14 +995,14 @@ export const AuthProvider = ({ children }) => {
       Date.now() +
       (typeof expiresIn === "number" ? expiresIn : 50 * 60) * 1000;
 
-    await AsyncStorage.setItem("token", accessToken);
-    await AsyncStorage.setItem("token_expires_at", String(expAt));
+    await AS_SESION.setItem("token", accessToken);
+    await AS_SESION.setItem("token_expires_at", String(expAt));
 
-    await authSet("access_token", accessToken);
-    await authSet("expires_at", String(expAt));
+    await authSetSeguro("access_token", accessToken);
+    await authSetSeguro("expires_at", String(expAt));
 
     if (refreshToken) {
-      await authSet("refresh_token", refreshToken);
+      await authSetSeguro("refresh_token", refreshToken);
     }
 
     let meRes;
@@ -1035,12 +1061,12 @@ export const AuthProvider = ({ children }) => {
     setToken(accessToken);
     setOfflineMode(false);
 
-    await AsyncStorage.setItem(
+    await AS_SESION.setItem(
       "user",
       JSON.stringify(finalUser)
     );
 
-    await authSet(
+    await authSetSeguro(
       "user_json",
       JSON.stringify(finalUser)
     );
@@ -1051,12 +1077,12 @@ export const AuthProvider = ({ children }) => {
     */
     const localSessionUntil = getLocalSessionUntilMs();
 
-    await AsyncStorage.setItem(
+    await AS_SESION.setItem(
       "local_session_until",
       String(localSessionUntil)
     );
 
-    await authSet(
+    await authSetSeguro(
       "local_session_until",
       String(localSessionUntil)
     );
@@ -1104,12 +1130,12 @@ export const AuthProvider = ({ children }) => {
       if (!localSessionUntil) {
         localSessionUntil = getLocalSessionUntilMs();
 
-        await AsyncStorage.setItem(
+        await AS_SESION.setItem(
           "local_session_until",
           String(localSessionUntil)
         );
 
-        await authSet(
+        await authSetSeguro(
           "local_session_until",
           String(localSessionUntil)
         );

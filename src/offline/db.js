@@ -294,3 +294,23 @@ export async function outboxReplaceRequestUrl(oldUrl, newUrl) {
 
   return { ok: true, changed };
 }
+
+/**
+ * Limpieza de caché: borra filas de kv_cache que no se han actualizado en `olderThanMs`.
+ * Nunca toca las llaves que empiecen con `keepPrefixes` (colas/estatus pendientes).
+ * Devuelve cuántas filas borró.
+ */
+export async function cachePruneOlderThan(olderThanMs, keepPrefixes = []) {
+  const cutoff = Date.now() - olderThanMs;
+  const notLike = keepPrefixes.map(() => " AND key NOT LIKE ?").join("");
+  const params = [cutoff, ...keepPrefixes.map((p) => `${p}%`)];
+  const row = await getFirstAsync(
+    `SELECT COUNT(*) AS n FROM kv_cache WHERE updated_at < ?${notLike};`,
+    params
+  );
+  const n = Number(row?.n || 0);
+  if (n > 0) {
+    await runAsync(`DELETE FROM kv_cache WHERE updated_at < ?${notLike};`, params);
+  }
+  return n;
+}

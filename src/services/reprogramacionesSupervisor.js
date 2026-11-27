@@ -3,6 +3,7 @@ import api from "./api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { cacheGet, cacheSet } from "../offline/db";
 import { isOnline } from "../offline/net";
+import { fetchMecanicosSupervisor } from "./catalogosSupervisor";
 
 /* ======================
    Keys de cache (locales)
@@ -533,73 +534,27 @@ export async function rescheduleWorkorders({ supervisorEmail, items }) {
 /* ======================
    API: Traer técnicos del supervisor
    ====================== */
-export async function fetchSupervisorEmployees({ supervisorEmail }) {
+export async function fetchSupervisorEmployees({ supervisorEmail, force = false } = {}) {
   const email = safeStr(supervisorEmail).trim();
-  const cacheKey = reprogKeys.technicians({ supervisorEmail: email });
-
   if (!email) {
-    return {
-      ok: false,
-      employees: [],
-      reason: "missing_supervisor_email",
-    };
+    return { ok: false, employees: [], reason: "missing_supervisor_email" };
   }
-
-  const cached = await cacheGet(cacheKey);
-  const cachedArr = Array.isArray(cached?.value) ? cached.value : [];
-
-  const online = await isOnline();
-  if (!online) {
-    return {
-      ok: true,
-      from: "cache",
-      employees: cachedArr,
-    };
-  }
-
+  // Misma caché que "Crear orden" (mecanicos:v1:<correo>, 24 h, se precarga al entrar)
   try {
-    const token = await getToken();
-    const filter = `Email eq '${email}'`;
-
-    const res = await api.get(
-      "/api/odata/ZSD_CATALOGOS_SRV/EmployeSupervisorSet",
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-        },
-        params: {
-          $filter: filter,
-          $format: "json",
-        },
-      }
-    );
-
-    const rows = extractResults(res?.data);
-
-    const employees = rows
+    const rows = await fetchMecanicosSupervisor(email, { force });
+    const employees = (Array.isArray(rows) ? rows : [])
       .map((row) => ({
         Email: safeStr(row?.Email).trim(),
         ID: safeStr(row?.ID).trim(),
         Nombre: safeStr(row?.Nombre).trim(),
       }))
       .filter((x) => x.Email || x.ID || x.Nombre);
-
-    await cacheSet(cacheKey, employees);
-
-    return {
-      ok: true,
-      from: "network",
-      employees,
-      raw: res?.data || null,
-    };
+    return { ok: true, from: "cache", employees };
   } catch (e) {
-    return {
-      ok: false,
-      from: "cache",
-      employees: cachedArr,
-      error: e?.message || String(e),
-    };
+    // Respaldo: lo que hubiera en la caché anterior de este módulo
+    const cached = await cacheGet(reprogKeys.technicians({ supervisorEmail: email }));
+    const employees = Array.isArray(cached?.value) ? cached.value : [];
+    return { ok: employees.length > 0, from: "cache", employees, error: e?.message || String(e) };
   }
 }
 

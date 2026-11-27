@@ -16,6 +16,7 @@ import { useLocalSearchParams, router } from "expo-router";
 
 import Header from "../../../src/components/Header";
 import api from "../../../src/services/api";
+import { cacheFresco, TTL } from "../../../src/offline/frescura";
 import { useAuth } from "../../../src/context/AuthContext";
 
 const COLORS = {
@@ -103,7 +104,7 @@ export default function NoMantenimientoIndex() {
   const params = useLocalSearchParams();
   const { refresh } = params;
 
-  const fetchLista = useCallback(async () => {
+  const fetchLista = useCallback(async ({ force = false } = {}) => {
     try {
       if (!correo) {
         setRows([]);
@@ -143,7 +144,13 @@ export default function NoMantenimientoIndex() {
         `${api.defaults.baseURL}${url}`,
       );
 
-      const { data } = await api.get(url);
+      // Lista anual en caché: la búsqueda filtra local, sin volver a llamar a SAP
+      const data = await cacheFresco(
+        `noMantto:${correo}:${from}:${to}`,
+        TTL.LISTA,
+        async () => (await api.get(url)).data,
+        { force },
+      );
       const results = Array.isArray(data?.d?.results) ? data.d.results : [];
 
       const filtradas = results.filter((it) => {
@@ -206,13 +213,13 @@ export default function NoMantenimientoIndex() {
   }, [fetchLista]);
 
   useEffect(() => {
-    if (refresh) fetchLista();
+    if (refresh) fetchLista({ force: true });
   }, [refresh, fetchLista]);
 
   const onPullRefresh = async () => {
     try {
       setRefreshing(true);
-      await fetchLista();
+      await fetchLista({ force: true });
     } finally {
       setRefreshing(false);
     }

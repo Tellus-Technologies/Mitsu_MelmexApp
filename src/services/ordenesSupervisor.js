@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { cacheGet, cacheSet } from "../offline/db";
 import { cacheKeys } from "../offline/keys";
 import { isOnline } from "../offline/net";
+import { esReciente, TTL } from "../offline/frescura";
 
 /* ======================
    Helpers: SAP /Date(…)/ -> ms
@@ -123,7 +124,7 @@ function mapOrdenToUi(o) {
 /* ======================
    Export
    ====================== */
-export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range") {
+export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range", { force = false } = {}) {
   // ✅ userKey real (no depende de "correo" inexistente)
   const userKey = await getUserKeyFromStorage();
 
@@ -137,6 +138,12 @@ export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range")
   // 1) cache primero (rápido / offline)
   const cached = await cacheGet(key);
   const cachedArray = Array.isArray(cached?.value) ? cached.value : null;
+
+  // 1.1) si es reciente, no se vuelve a pedir (jalar para refrescar manda force)
+  if (!force && cachedArray && esReciente(cached?.updatedAt, TTL.LISTA)) {
+    console.log("[ORDENES SUP] caché fresca:", key, "len:", cachedArray.length);
+    return cachedArray;
+  }
 
   // 2) si no hay red -> cache
   const online = await isOnline();

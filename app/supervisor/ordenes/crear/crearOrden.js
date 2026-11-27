@@ -22,6 +22,13 @@ import { OPCIONES_CREACION } from "../../../../src/offline/ordenCreacionConfig";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
+import {
+  MATERIAL_CATEGORIES,
+  fetchCategoriasMantto,
+  fetchMaterialesBom,
+  fetchMaterialesCobertura,
+  fetchMecanicosSupervisor,
+} from "../../../../src/services/catalogosSupervisor";
 import { useAuth } from "../../../../src/context/AuthContext";
 // FMS NUEVO - INICIO
 import { extractOrderFromReturn, extractFromSapMessageHeader } from "../../../../src/utils/sapOrderReturn";
@@ -39,24 +46,6 @@ const COLORS = {
   chipBg: "#EAF3FF",
 };
 
-const MATERIAL_CATEGORIES = [
-  "GRASAS",
-  "DIELECTRIC",
-  "ACEITE",
-  "TRAPO",
-  "ESTOPA",
-  "BANDAMOTOR",
-  "CADENTRACC",
-  "FUSIBLE",
-  "DEMARESCAL",
-  "PEINES",
-  "TORNILLESP",
-  "BOBINAFREN",
-  "CONTACTOR",
-  "MICROSWTCH",
-  "BUJESESCAL",
-  "BOTONPAROS",
-];
 
 // FMS NUEVO: empleados del supervisor (se filtra por el correo de la sesión)
 const MECANICOS_ENTITY = "/api/odata/ZSD_CATALOGOS_SRV/EmployeSupervisorSet";
@@ -273,12 +262,10 @@ export default function CrearOrdenMantto() {
       const correo = String(usuarioAuth?.email || usuarioAuth?.correo || "").trim().toLowerCase();
       if (!correo) throw new Error("Sin correo de sesión");
 
-      const filtro = `${MECANICOS_CAMPO_CORREO} eq '${correo}'`;
-      const url = `${MECANICOS_ENTITY}?$filter=${encodeURIComponent(filtro)}&$format=json`;
-      const res = await api.get(url, { headers: { Accept: "application/json" } });
-      const data = res?.data?.d?.results ?? res?.data?.value ?? [];
+      // Desde la caché (se precarga al entrar a la lista de averías)
+      const data = await fetchMecanicosSupervisor(correo);
 
-      console.log("[MECANICOS] filas:", data.length, "primera:", JSON.stringify(data[0] || null));
+      console.log("[MECANICOS] listos:", data.length);
 
             setMecanicos(
         data
@@ -399,7 +386,10 @@ export default function CrearOrdenMantto() {
     });
   };
 
-  const fetchNotFoundCategories = async () => {
+  // Desde la caché compartida (src/services/catalogosSupervisor.js)
+  const fetchNotFoundCategories = async () => fetchCategoriasMantto();
+
+  const fetchNotFoundCategoriesOld = async () => {
     const url = "/api/odata/ZSD_CATALOGOS_SRV/CategoriaManttoSet?$format=json";
     const res = await api.get(url, { headers: { Accept: "application/json" } });
     const data = res?.data?.d?.results ?? res?.data?.value ?? [];
@@ -420,7 +410,10 @@ export default function CrearOrdenMantto() {
     return Array.from(uniq.values());
   };
 
-  const fetchNotFoundBomItems = async ({ equipmentIntrm, zeinr, werks }) => {
+  // Desde la caché compartida (24 h, se precarga al entrar a la lista de averías)
+  const fetchNotFoundBomItems = async ({ zeinr, werks }) => fetchMaterialesBom(zeinr, werks || "TLP1");
+
+  const fetchNotFoundBomItemsOld = async ({ equipmentIntrm, zeinr, werks }) => {
     const eq = FIXED_INTRM_FOR_BOM;
     const cat = String(zeinr || "").trim();
     const centro = String(werks || "TLP1").trim();
@@ -660,28 +653,8 @@ export default function CrearOrdenMantto() {
     });
 
     try {
-      const baseUrl =
-        "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com/api/odata/ZSD_CATALOGOS_SRV/MaterialesCoberturaSet";
-      const url =
-        baseUrl +
-        `?$filter=Agrupador1 eq 'BASICO' and Agrupador2 eq '${category}'&$format=json`;
-
-      const res = await fetch(encodeURI(url));
-      const json = await res.json();
-      const list = json?.d?.results ?? json?.value ?? [];
-
-      const mappedRaw = list.map((m) => ({
-        Id: m.Id,
-        Material: String(m.Material || "").trim(),
-        Descripcion: String(m.Descripcion || "").trim(),
-      }));
-
-      const uniqMap = new Map();
-      for (const it of mappedRaw) {
-        if (!it.Material) continue;
-        if (!uniqMap.has(it.Material)) uniqMap.set(it.Material, it);
-      }
-      const mapped = Array.from(uniqMap.values());
+      // Desde la caché compartida, con el api (token y servidor de la app), no con una URL fija de QAS
+      const mapped = await fetchMaterialesCobertura(category);
 
       setOperations((prev) => {
         const next = prev.map((o, i) => {

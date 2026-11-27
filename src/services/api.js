@@ -3,6 +3,7 @@ import axios from "axios";
 import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isOnline } from "../offline/net";
+import { instalarInvalidacionPorEscritura } from "../offline/frescura";
 
 const extra = Constants.expoConfig?.extra || {};
 
@@ -95,5 +96,8 @@ api.interceptors.response.use(
     return Promise.reject(err);
   }
 );
+
+// Cualquier escritura exitosa invalida la caché "fresca" (src/offline/frescura.js)
+instalarInvalidacionPorEscritura(api);
 
 export default api;

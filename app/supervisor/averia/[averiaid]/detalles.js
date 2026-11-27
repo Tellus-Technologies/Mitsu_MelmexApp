@@ -17,6 +17,8 @@ import { useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
+import { esReciente, TTL } from "../../../../src/offline/frescura";
+import PrestamoSeccion from "../../../../src/components/prestamos/PrestamoSeccion";
 
 import {
   loadAveriaDetailCache,
@@ -270,6 +272,11 @@ export default function DetallesAveriaSupervisor() {
           setTextosList(cached.textos || []);
           setCacheInfo({ savedAt: cached.savedAt });
           setLoading(false);
+          // Detalle reciente: no se vuelve a pedir (el botón de refrescar sí lo hace)
+          if (Array.isArray(cached.items) && esReciente(cached.savedAt, TTL.DETALLE)) {
+            setCacheInfo(null);
+            return;
+          }
         }
         await fetchDetalle({ silent: true });
       })();
@@ -548,6 +555,9 @@ export default function DetallesAveriaSupervisor() {
             ))}
           </View>
         )}
+
+        {/* ================= PRÉSTAMO DE REFACCIÓN (diagnóstico) ================= */}
+        <PrestamoSeccion aviso={notifNo || averiaid} />
 
         {/* ================= OBSERVACIONES LIBRES ================= */}
         {datosFormateadosTextos.notasLibres.length > 0 && (
