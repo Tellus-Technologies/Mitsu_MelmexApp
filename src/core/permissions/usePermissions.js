@@ -1,17 +1,16 @@
-// Se habilita Mantenimiento por SAP Position; nunca por azure_roles.
-import { useMemo } from "react";
-import { useAuth } from "../../context/AuthContext";
-import { useSapEmployee } from "../../context/SapEmployeeContext";
-import { resolveAccess } from "./resolveAccess";
-import { getUserPermissions, getMantenimientoRoute } from "./rolePermissions";
-
-export function usePermissions() {
-  const { user, loading: authLoading } = useAuth();
-  const { employee, loading: sapLoading } = useSapEmployee();
-  return useMemo(() => {
-    const loading = authLoading || (Boolean(user) && sapLoading);
-    const access = resolveAccess(loading ? [] : getUserPermissions(user, employee));
-    return { ...access, loading, isAuthenticated: !authLoading && Boolean(user),
-      mantenimientoRoute: !loading ? getMantenimientoRoute(user, employee) : null };
-  }, [user, employee, authLoading, sapLoading]);
+import {useMemo} from "react";
+import {useAuth} from "../../context/AuthContext";
+import {useSapEmployee} from "../../context/SapEmployeeContext";
+import {useSapModuleAccess} from "./SapModuleAccessContext";
+import {resolveAccess} from "./resolveAccess";
+import {getUserPermissions,getMantenimientoRoute} from "./rolePermissions";
+export function usePermissions(){
+  const {user,loading:authLoading}=useAuth();
+  const {employee,loading:sapLoading}=useSapEmployee();
+  const {moduleCodes,loading:moduleLoading,error:moduleError,refresh:refreshModules}=useSapModuleAccess();
+  return useMemo(()=>{
+    const loading=authLoading || (Boolean(user)&&(sapLoading||moduleLoading));
+    const ready=!loading&&!!user&&!!employee&&!moduleError;
+    return {...resolveAccess(ready?getUserPermissions(user,employee,moduleCodes):[]),loading,isAuthenticated:!authLoading&&!!user,mantenimientoRoute:ready?getMantenimientoRoute(user,employee,moduleCodes):null,moduleCodes,moduleError,refreshModules};
+  },[user,employee,authLoading,sapLoading,moduleLoading,moduleCodes,moduleError,refreshModules]);
 }

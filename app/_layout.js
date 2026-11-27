@@ -7,6 +7,7 @@
 
  import { AuthProvider } from '../src/context/AuthContext';
  import SapEmployeeProvider from '../src/context/SapEmployeeContext';
+ import { SapModuleAccessProvider } from '../src/core/permissions/SapModuleAccessContext';
  import { OrdenesTecnicoProvider } from '../src/context/OrdenesTecnicoContext';
  import { UbicacionProvider } from '../src/context/UbicacionContext';
  import { DrawerProvider } from '../src/context/DrawerContext';
@@ -44,6 +45,7 @@
      <OfflineProvider>
        <AuthProvider>
          <SapEmployeeProvider>
+           <SapModuleAccessProvider>
            <RHOfflineSyncAgent/>
            <RHDelaysPreloadAgent/>
            <RHReminderAgent/>
@@ -59,6 +61,7 @@
                </DrawerProvider>
              </UbicacionProvider>
            </OrdenesTecnicoProvider>
+         </SapModuleAccessProvider>
          </SapEmployeeProvider>
        </AuthProvider>
      </OfflineProvider>
