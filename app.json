@@ -83,6 +83,7 @@
           "faceIDPermission": "Permite usar Face ID para proteger tu sesión en Melmex App."
         }
       ],
+      "./plugins/withoutPushEntitlement",
       "expo-notifications",
       [
         "./plugins/withAsyncStorageSize",
