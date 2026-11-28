@@ -43,18 +43,8 @@ export default function PanelOffline({ orderIds = [], enVentana = true, online =
   const w = buildOfflineWindow(new Date());
   const ventana = `${fmt(w.start)} al ${fmt(w.end)}`;
 
-  if (!enVentana) {
-    return (
-      <View style={[s.box, s.info]}>
-        <Ionicons name="cloud-offline-outline" size={18} color="#475467" />
-        <Text style={s.texto}>
-          Este periodo <Text style={s.b}>no se guarda en el teléfono</Text>: solo se puede abrir con internet.
-          Para trabajar sin señal se guardan las órdenes del <Text style={s.b}>{ventana}</Text>.
-          {estado?.completas ? ` Aun así, ${estado.completas} de estas órdenes sí están guardadas.` : ""}
-        </Text>
-      </View>
-    );
-  }
+  // Periodos fuera de la ventana: sin leyenda (cada tarjeta ya indica si está disponible)
+  if (!enVentana) return null;
 
   if (!estado || !estado.total) return null;
   const listas = estado.completas;
