@@ -103,7 +103,7 @@ async function ordenesActivas(keys) {
   return activas;
 }
 
-async function limpiarDatosPorOrden() {
+async function limpiarDatosPorOrden({ diasMax = Infinity } = {}) {
   const keys = await AsyncStorage.getAllKeys();
   const activas = await ordenesActivas(keys);
   const vistos = parse(await AsyncStorage.getItem(KEY_VISTOS)) || {};
@@ -115,7 +115,7 @@ async function limpiarDatosPorOrden() {
     const info = ordenDeLlave(k);
     if (!info) continue;
     const primeraVez = Number(vistos[k] || ahora);
-    if (!activas.has(info.orden) && ahora - primeraVez > info.dias * DIA) {
+    if (!activas.has(info.orden) && ahora - primeraVez > Math.min(info.dias, diasMax) * DIA) {
       borrar.push(k);
     } else {
       vigentes[k] = primeraVez;
@@ -202,6 +202,107 @@ export async function liberarEspacioEmergencia() {
   console.log("[STORAGE][RESCATE]", JSON.stringify(res));
   registrarBitacora({ accion: "ALMACENAMIENTO", paso: PASO.INFO, mensaje: "Rescate por almacenamiento lleno", extra: res });
   return res;
+}
+
+/* =====================================================================
+   MODO AHORRO (poco espacio en el teléfono)
+   Se activa si quedan menos de 1 GB libres o si una escritura falla por espacio.
+   Borra SOLO lo que ya no se necesita; nada de lo que el técnico tiene por enviar.
+   ===================================================================== */
+const ESPACIO_MINIMO_BYTES = 1024 * 1024 * 1024; // 1 GB
+const KEY_ULTIMO_AHORRO = "@mitsu:limpieza:ultimoAhorro";
+
+/** Detalles (y materiales) de órdenes ya cerradas: finalizada, c/pendientes, carta no mantto */
+async function limpiarOrdenesCerradas() {
+  const keys = await AsyncStorage.getAllKeys();
+  const detalles = keys.filter((k) => k.startsWith("ordenesTecnico:detail:"));
+  const activas = await ordenesActivas([]); // cola SAP y PDFs sin enviar
+  const borrar = [];
+  for (let i = 0; i < detalles.length; i += 40) {
+    const pares = await AsyncStorage.multiGet(detalles.slice(i, i + 40));
+    pares.forEach(([k, v]) => {
+      const d = parse(v)?.data || {};
+      const raw = String(d?.estatus_code ?? "").trim();
+      const est = /^\d+$/.test(raw) ? raw.padStart(4, "0") : raw;
+      const orden = sinCeros(k.slice("ordenesTecnico:detail:".length));
+      if ((d?.isFinal === true || ["0300", "0500", "0600"].includes(est)) && !activas.has(orden)) {
+        borrar.push(k);
+        keys
+          .filter((x) => x.startsWith(`orderComponents:${k.slice("ordenesTecnico:detail:".length)}:`))
+          .forEach((x) => borrar.push(x));
+      }
+    });
+  }
+  if (borrar.length) await AsyncStorage.multiRemove(borrar);
+  return borrar.length;
+}
+
+/** PDFs de firma YA ENVIADOS con más de N días (los NO enviados nunca se tocan) */
+async function podarPdfsEnviados(dias) {
+  const KEY = "sentSignaturePdfs:index";
+  const items = parse(await AsyncStorage.getItem(KEY)) || [];
+  const limite = Date.now() - dias * DIA;
+  const quedan = [];
+  let borrados = 0;
+  for (const it of items) {
+    if (new Date(it?.createdAt || 0).getTime() >= limite) quedan.push(it);
+    else {
+      if (it?.uri) await FileSystem.deleteAsync(it.uri, { idempotent: true }).catch(() => {});
+      borrados += 1;
+    }
+  }
+  if (borrados) await AsyncStorage.setItem(KEY, JSON.stringify(quedan));
+  return borrados;
+}
+
+export async function modoAhorro(motivo = "") {
+  const res = { motivo };
+  const paso = async (nombre, fn) => {
+    try {
+      res[nombre] = await fn();
+    } catch (e) {
+      res[`${nombre}Error`] = e?.message || String(e);
+    }
+  };
+  await paso("ordenesCerradas", limpiarOrdenesCerradas);
+  await paso("porOrden", () => limpiarDatosPorOrden({ diasMax: 15 }));
+  await paso("pdfsEnviados", () => podarPdfsEnviados(7));
+  await paso("cacheSupervisor", () => limpiarAsyncStorage({ agresivo: true }));
+  await paso("kvCache", () => cachePruneOlderThan(7 * DIA, KV_NO_BORRAR));
+  await paso("bitacora", () => purgarBitacora(30));
+  await paso("temporales", limpiarArchivosTemporales);
+  await paso("vacuum", async () => {
+    await getDb().execAsync("VACUUM;");
+    return true;
+  });
+  try {
+    await AsyncStorage.setItem(KEY_ULTIMO_AHORRO, String(Date.now()));
+  } catch {}
+  console.log("[STORAGE][AHORRO]", JSON.stringify(res));
+  registrarBitacora({ accion: "ALMACENAMIENTO", paso: PASO.INFO, mensaje: "Modo ahorro de espacio", extra: res });
+  return res;
+}
+
+/**
+ * Revisa el espacio libre del teléfono (al abrir la app). Si queda poco, activa el
+ * modo ahorro (máximo cada 6 h). Nunca lanza error.
+ */
+export async function revisarEspacioDisponible() {
+  try {
+    const libre = await FileSystem.getFreeDiskStorageAsync();
+    const info = { libreMB: Math.round(libre / 1024 / 1024) };
+    if (libre > 0 && libre < ESPACIO_MINIMO_BYTES) {
+      const ultimo = Number((await AsyncStorage.getItem(KEY_ULTIMO_AHORRO)) || 0);
+      if (Date.now() - ultimo > 6 * 3600 * 1000) {
+        info.ahorro = await modoAhorro(`poco espacio: ${info.libreMB} MB libres`);
+      }
+      info.pocoEspacio = true;
+    }
+    console.log("[STORAGE][ESPACIO]", JSON.stringify({ libreMB: info.libreMB, pocoEspacio: !!info.pocoEspacio }));
+    return info;
+  } catch (e) {
+    return { error: e?.message || String(e) };
+  }
 }
 
 async function limpiarAsyncStorage({ agresivo = false } = {}) {
@@ -295,32 +396,5 @@ export async function limpiarAlmacenamiento({ force = false } = {}) {
   }
 }
 
-/** ¿El error es de almacenamiento lleno? (AsyncStorage/SQLite en Android: código 13) */
-export function esAlmacenamientoLleno(error) {
-  const code = String(error?.code ?? error?.nativeErrorCode ?? "").toLowerCase();
-  const msg = String(error?.message || error || "").toLowerCase();
-  return (
-    code === "13" ||
-    code.includes("sqlite_full") ||
-    msg.includes("sqlite_full") ||
-    msg.includes("database or disk is full") ||
-    msg.includes("disk is full") ||
-    msg.includes("code 13") ||
-    msg.includes("no space left")
-  );
-}
-
-/**
- * Ejecuta una escritura y, si falla por almacenamiento lleno, libera espacio y la
- * reintenta una vez. Se usa en el login para que nunca haya que desinstalar la app.
- */
-export async function conRescateDeEspacio(fn, etiqueta = "") {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!esAlmacenamientoLleno(e)) throw e;
-    console.log("[STORAGE][RESCATE] Almacenamiento lleno en", etiqueta || "escritura", "→ liberando espacio");
-    await liberarEspacioEmergencia();
-    return fn();
-  }
-}
+// Compatibilidad: estas funciones viven en rescateEspacio.js
+export { esAlmacenamientoLleno, conRescateDeEspacio } from "./rescateEspacio";

@@ -3,9 +3,10 @@
 // - Misma llave que ya usaba el detalle de la orden: orderComponents:<orden>:<operación>
 //   (se guarda el arreglo tal cual, compatible con lo existente).
 // - Se precargan en segundo plano para las órdenes que el técnico aún va a trabajar
-//   (PENDIENTE 0100 / EN PROCESO 0200), así abren sin internet.
+//   (sin iniciar, 0100 check-in o 0200 en proceso), así abren sin internet.
 // - Vigencia 1 h (igual que el detalle). La fecha de cada llave va en un índice aparte.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ajustesDispositivo } from "./perfilDispositivo";
 import api from "../services/api";
 import { isOnline } from "./net";
 import {
@@ -19,9 +20,12 @@ export const COMPONENTS_KEY = (orderId, activity) =>
   `orderComponents:${String(orderId).trim()}:${String(activity).trim()}`;
 const META_KEY = "orderComponents:meta"; // { llave: ts }
 
-const ESTATUS_A_PRECARGAR = ["0100", "0200"];
-const MAX_ORDENES = 40;
-const CONCURRENCIA = 3;
+// Se precargan las órdenes que aún se van a trabajar: sin estatus todavía (no iniciadas),
+// 0100 (check-in) y 0200 (en proceso). Se omiten finalizadas, pendientes de firma y carta.
+const ESTATUS_NO_PRECARGAR = ["0300", "0400", "0500", "0600"];
+// Límites según el teléfono (ver perfilDispositivo.js)
+const maxOrdenes = () => ajustesDispositivo().maxOrdenesComponentes;
+const concurrencia = () => ajustesDispositivo().concurrencia;
 
 let metaMem = null;
 async function leerMeta() {
@@ -115,10 +119,11 @@ export function precargarComponentesTecnico({ force = false } = {}) {
       // Pares orden/operación de las órdenes que todavía se van a trabajar
       const pares = [];
       for (const id of ids) {
-        if (pares.length && new Set(pares.map((p) => p.orden)).size >= MAX_ORDENES) break;
+        if (pares.length && new Set(pares.map((p) => p.orden)).size >= maxOrdenes()) break;
         const det = (await loadOrdenTecnicoDetail(id))?.data;
-        const est = String(det?.estatus_code || "").padStart(4, "0");
-        if (!det || det.isFinal || !ESTATUS_A_PRECARGAR.includes(est)) continue;
+        const raw = String(det?.estatus_code ?? det?.userstatus ?? "").trim();
+        const est = /^\d+$/.test(raw) ? raw.padStart(4, "0") : raw;
+        if (!det || det.isFinal === true || ESTATUS_NO_PRECARGAR.includes(est)) continue;
         const ops = Array.isArray(det.operaciones) ? det.operaciones : [];
         for (const op of ops) {
           const act = String(op?.activity || op?.Activity || "").trim();
@@ -141,7 +146,7 @@ export function precargarComponentesTecnico({ force = false } = {}) {
           }
         }
       };
-      await Promise.all(Array.from({ length: CONCURRENCIA }, worker));
+      await Promise.all(Array.from({ length: concurrencia() }, worker));
       console.log(
         `[COMPONENTES] precargados ${pedidos} operaciones en ${Date.now() - t0} ms${lleno ? " (almacenamiento lleno)" : ""}`,
       );

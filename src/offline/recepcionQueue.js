@@ -3,6 +3,7 @@
 // Una recepción por posición de envío. Si no hay red se queda en cola y se reintenta sola.
 // Antes de reenviar SIEMPRE se pregunta a SAP si ya quedó, para no duplicar el 101.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { conRescateDeEspacio } from "./rescateEspacio";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState } from "react-native";
@@ -89,7 +90,7 @@ function mutar(fn) {
     const m = await leer();
     const res = await fn(m);
     try {
-      if (k) await AsyncStorage.setItem(k, JSON.stringify(m));
+      if (k) await conRescateDeEspacio(() => AsyncStorage.setItem(k, JSON.stringify(m)), "colaRecepciones");
     } catch {}
     notificar(m);
     return res;

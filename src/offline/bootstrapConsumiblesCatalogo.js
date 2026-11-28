@@ -6,6 +6,7 @@
 
 // FMS NUEVO - INICIO
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ajustesDispositivo } from "./perfilDispositivo";
 import { isOnline } from "./net";
 import api from "../services/api";
 import {
@@ -247,7 +248,7 @@ async function fetchPairs(pairs) {
   }
 
   await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, pairs.length) }, () => worker()),
+    Array.from({ length: Math.min(CONCURRENCY, ajustesDispositivo().concurrencia, pairs.length) }, () => worker()),
   );
 
   return { fetched, failed };

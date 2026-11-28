@@ -11,8 +11,11 @@ import React, {
 
 import { initDb, outboxReplaceRequestUrl } from "./db";
 import { logStorageDiagnostics } from "./storageDiagnostics";
-import { limpiarAlmacenamiento, conRescateDeEspacio } from "./limpiezaAlmacenamiento";
+import { limpiarAlmacenamiento, conRescateDeEspacio, revisarEspacioDisponible } from "./limpiezaAlmacenamiento";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
+import { evaluarDispositivo, revisarCierreInesperado, nombreActividad } from "./perfilDispositivo";
+import { protegerPendientesAlIniciar } from "./respaldoPendientes";
+import { Alert } from "react-native";
 import * as Application from "expo-application";
 import { Platform } from "react-native";
 import { subscribeOnline } from "./net";
@@ -35,7 +38,28 @@ export function OfflineProvider({ children, ensureValidToken }) {
 
     (async () => {
       try {
+        // Perfil del teléfono primero: define el ritmo de descargas/envíos
+        try {
+          await evaluarDispositivo();
+        } catch {}
+
         await conRescateDeEspacio(() => initDb(), "initDb");
+
+        // Respaldo de lo pendiente (y registro si la app se actualizó) antes de tocar colas
+        try {
+          await protegerPendientesAlIniciar();
+        } catch {}
+
+        // ¿La app se cerró de golpe a medio proceso la vez pasada? (falta de memoria, batería…)
+        revisarCierreInesperado().then((act) => {
+          if (!act) return;
+          Alert.alert(
+            "La app se cerró inesperadamente",
+            `La última vez la app se cerró durante ${nombreActividad(act.accion)}.\n\n` +
+              "Tu información quedó guardada en el teléfono. Revisa \"PDFs Pendientes\" en Pendientes de firma " +
+              "y la sección \"Envíos a SAP\" en Diagnóstico. Antes de continuar, cierra otras apps abiertas.",
+          );
+        });
 
         await outboxReplaceRequestUrl(
           "/api/aviso-averia/sap",
@@ -67,7 +91,7 @@ export function OfflineProvider({ children, ensureValidToken }) {
         });
 
         // Limpieza automática de caché vieja (máx. 1 vez al día, no bloquea el arranque)
-        limpiarAlmacenamiento();
+        limpiarAlmacenamiento().then(() => revisarEspacioDisponible());
 
         if (mounted) setDbReady(true);
       } catch (e) {

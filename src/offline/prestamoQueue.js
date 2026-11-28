@@ -5,6 +5,7 @@
 //   NO_ERA_CAUSA  -> no era la causa: se devuelve (crea el Retiro)
 // Sin red se queda en cola y se reintenta sola. Antes de reenviar SIEMPRE se pregunta a SAP.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { conRescateDeEspacio } from "./rescateEspacio";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState } from "react-native";
@@ -96,7 +97,7 @@ function mutar(fn) {
     const m = await leer();
     const res = await fn(m);
     try {
-      if (k) await AsyncStorage.setItem(k, JSON.stringify(m));
+      if (k) await conRescateDeEspacio(() => AsyncStorage.setItem(k, JSON.stringify(m)), "colaPrestamos");
     } catch {}
     notificar(m);
     return res;

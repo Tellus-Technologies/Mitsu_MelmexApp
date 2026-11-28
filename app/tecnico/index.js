@@ -1,6 +1,7 @@
 // app/tecnico/index.js
 
 import React, { useEffect } from "react";
+import AvisoDispositivo from "../../src/components/dispositivo/AvisoDispositivo";
 import {
   View,
   Text,
@@ -196,6 +197,7 @@ export default function TecnicoHome() {
       />
 
       <Header title="Inicio Técnico" />
+      <AvisoDispositivo />
 
       <FlatList
         data={TILES}

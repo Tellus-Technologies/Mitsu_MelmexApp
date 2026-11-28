@@ -3,6 +3,7 @@
 // Todos quedan en la caché SQLite (src/offline/frescura.js) y se precargan
 // al entrar a la lista de averías, para que "Crear orden" abra sin esperas.
 import api from "./api";
+import { ajustesDispositivo } from "../offline/perfilDispositivo";
 import { cacheFresco, TTL } from "../offline/frescura";
 import { isOnline } from "../offline/net";
 
@@ -129,7 +130,7 @@ export const fetchMecanicosSupervisor = (correo, { force = false } = {}) => {
 };
 
 /* ---------- Precarga en segundo plano ---------- */
-const CONCURRENCIA = 3;
+const concurrencia = () => ajustesDispositivo().concurrencia; // según el teléfono
 let enCurso = null;
 
 async function enParalelo(items, fn) {
@@ -142,7 +143,7 @@ async function enParalelo(items, fn) {
       } catch {}
     }
   };
-  await Promise.all(Array.from({ length: CONCURRENCIA }, worker));
+  await Promise.all(Array.from({ length: concurrencia() }, worker));
 }
 
 /**

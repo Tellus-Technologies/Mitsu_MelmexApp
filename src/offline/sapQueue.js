@@ -1,4 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { conRescateDeEspacio } from "./rescateEspacio";
+import { resolverUriLocal } from "./archivosLocales";
 import NetInfo from "@react-native-community/netinfo";
 import * as FileSystem from "expo-file-system/legacy";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
@@ -308,7 +310,10 @@ async function hydratePayloadFromLocalFiles(
   }
 
   if (isLocalFileMarker(value)) {
-    const uri = safeStr(value?.uri);
+    // Si la app se actualizó y cambió la ruta de su carpeta (iOS), se re-ubica el archivo
+    const uri =
+      (await resolverUriLocal(safeStr(value?.uri))) ||
+      safeStr(value?.uri);
 
     const info =
       await FileSystem.getInfoAsync(uri);
@@ -574,7 +579,7 @@ async function saveQueue(items) {
   const raw = JSON.stringify(items);
 
   try {
-    await AsyncStorage.setItem(QUEUE_KEY, raw);
+    await conRescateDeEspacio(() => AsyncStorage.setItem(QUEUE_KEY, raw), "colaSAP");
     return true;
   } catch (error) {
     console.error("[SAP QUEUE] No se pudo guardar la cola:", {

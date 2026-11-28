@@ -87,7 +87,12 @@ api.interceptors.response.use(
           - hubo 401 real del backend
           - no se pudo renovar token
         */
-        await auth?.logout?.();
+        // Solo si Microsoft rechazó la sesión; una falla temporal no saca al usuario
+        if (globalThis.__AUTH_REFRESH_FAIL__ === "definitivo") {
+          await auth?.logout?.();
+        } else {
+          console.log("[API] 401 sin poder renovar token por falla temporal: no se cierra sesión.");
+        }
       } catch (e) {
         console.log("[API 401 HANDLER ERROR]", e?.message || e);
       }

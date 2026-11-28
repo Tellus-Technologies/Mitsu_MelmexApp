@@ -9,6 +9,7 @@
 // Todo lo que no tiene marca queda exactamente igual que antes.
 // ============================================================================
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { conRescateDeEspacio } from "./rescateEspacio";
 
 import {
   loadOrdenesTecnicoList,
@@ -184,7 +185,7 @@ export async function getLocalStatusPatch(userEmail) {
 }
 
 async function saveLocalStatusPatchMap(userEmail, patchMap) {
-  await AsyncStorage.setItem(PATCH_KEY(userEmail), JSON.stringify(patchMap || {}));
+  await conRescateDeEspacio(() => AsyncStorage.setItem(PATCH_KEY(userEmail), JSON.stringify(patchMap || {})), "parchesEstatus");
 }
 
 export async function setLocalStatusPatch(userEmail, orderId, estatusCode, options = {}) {

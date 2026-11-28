@@ -1,5 +1,6 @@
 // src/components/SideDrawer.js
 import React, { useEffect, useMemo, useRef } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   View,
   Text,
@@ -50,8 +51,18 @@ export default function SideDrawer() {
     setTimeout(() => fn?.(), 120);
   };
 
-  const handleLogout = () => {
-    Alert.alert("Cerrar sesión", "¿Deseas cerrar sesión?", [
+  const handleLogout = async () => {
+    // Aviso si hay trabajo sin enviar: NO se borra al cerrar sesión, pero no debe desinstalar
+    let pendientes = 0;
+    try {
+      const [cola, pdfs] = await AsyncStorage.multiGet(["sapQueue:v3", "pendingFailedSignaturePdfs:index"]);
+      pendientes += (JSON.parse(cola?.[1] || "[]") || []).length;
+      pendientes += (JSON.parse(pdfs?.[1] || "[]") || []).length;
+    } catch {}
+    const mensaje = pendientes
+      ? `Tienes ${pendientes} envío(s) pendiente(s) de mandar a SAP. Se conservan en el teléfono y se enviarán cuando vuelvas a entrar con internet.\n\nNO desinstales la app hasta que se envíen.\n\n¿Deseas cerrar sesión?`
+      : "¿Deseas cerrar sesión?";
+    Alert.alert("Cerrar sesión", mensaje, [
       {
         text: "Cancelar",
         style: "cancel",

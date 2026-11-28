@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
 // Ventana requerida: 15 días antes y 1 día después
 export const OFFLINE_DAYS_BEFORE = 15;
-export const OFFLINE_DAYS_AFTER = 1;
+export const OFFLINE_DAYS_AFTER = 3; // 3 días adelante: cubre fin de semana sin señal
 // Tiempo durante el cual la información se considera actualizada.
 // 60 minutos × 60 segundos × 1000 milisegundos = 1 hora.
 export const ORDENES_CACHE_TTL_MS = 60 * 60 * 1000;
@@ -149,6 +149,19 @@ export function isStorageFullError(error) {
 
 function blockDetailWritesByStorage(error, source) {
   detailWritesBlockedByStorage = true;
+
+  // Libera lo que ya no sirve (órdenes cerradas, PDFs enviados viejos, temporales…)
+  // para que la siguiente sincronización pueda volver a guardar. Una vez por ejecución.
+  if (!storageFullWasLogged) {
+    try {
+      require("./limpiezaAlmacenamiento")
+        .modoAhorro(`detalle lleno: ${source || ""}`)
+        .then(() => {
+          detailWritesBlockedByStorage = false;
+        })
+        .catch(() => {});
+    } catch {}
+  }
 
   if (storageFullWasLogged) {
     return;

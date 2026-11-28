@@ -26,7 +26,9 @@ import {
 } from "../../../src/offline/ordenesTecnicoLocalPatch";
 import { upsertSapQueueItem, processSapQueue } from "../../../src/offline/sapQueue";
 import { buildMantenimientoHtml } from "../../../src/services/templates/buildMantenimientoHtml";
-import { reenviarPdfFirma, erroresEnvioMasivo, nombrePdfSap } from "../../../src/services/pdfFirmaSap";
+import { reenviarPdfFirma, erroresEnvioMasivo, nombrePdfSap, refPdfParaCola } from "../../../src/services/pdfFirmaSap";
+import { ajustesDispositivo, marcarActividad, terminarActividad, pausa } from "../../../src/offline/perfilDispositivo";
+import { resolverUriLocal } from "../../../src/offline/archivosLocales";
 import { registrar as registrarBitacora, PASO } from "../../../src/offline/bitacora";
 import { addPageNumbersToPdfBase64 } from "../../../src/services/pdf/addPageNumbersToPdf";
 import {
@@ -1049,6 +1051,8 @@ async function cleanupOldPdfItems(indexKey) {
 async function sharePdfItem(item) {
   try {
     if (!item?.uri) { Alert.alert("PDF no disponible", "No se encontró la ruta del archivo."); return; }
+    const real = await resolverUriLocal(item.uri);
+    if (real) item = { ...item, uri: real };
     const info = await FileSystem.getInfoAsync(item.uri);
     if (!info.exists) { Alert.alert("PDF no encontrado", "El archivo ya no existe en el dispositivo."); return; }
     if (!(await Sharing.isAvailableAsync())) { Alert.alert("Compartir no disponible", "Este dispositivo no permite compartir archivos desde la app."); return; }
@@ -1334,20 +1338,29 @@ export default function PendienteFirmaIndex() {
   const loadFailedPdfs = useCallback(async () => {
     const items = await cleanupOldPdfItems(PENDING_PDFS_INDEX_KEY);
     const validItems = [];
+    // Los NO enviados nunca se quitan del índice: si la ruta cambió por una actualización,
+    // se re-ubica; si de verdad falta el archivo, se marca para que se vea.
+    let cambio = false;
     for (const item of items) {
-      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists) validItems.push(item); } catch {}
+      const real = await resolverUriLocal(item.uri);
+      if (real && real !== item.uri) { cambio = true; validItems.push({ ...item, uri: real }); }
+      else if (real) validItems.push(item);
+      else { cambio = cambio || !item.archivoFaltante; validItems.push({ ...item, archivoFaltante: true, reason: item.reason || "Archivo no encontrado en el teléfono" }); }
     }
-    if (validItems.length !== items.length) await writeFailedPdfsIndex(validItems);
+    if (cambio) await writeFailedPdfsIndex(validItems);
     setFailedPdfs(validItems);
   }, []);
 
   const loadSentPdfs = useCallback(async () => {
     const items = await cleanupOldPdfItems(SENT_PDFS_INDEX_KEY);
     const validItems = [];
+    let cambio = false;
     for (const item of items) {
-      try { const info = await FileSystem.getInfoAsync(item.uri); if (info.exists) validItems.push(item); } catch {}
+      const real = await resolverUriLocal(item.uri);
+      if (real) { if (real !== item.uri) cambio = true; validItems.push({ ...item, uri: real }); }
+      else cambio = true; // enviado y sin archivo: ya no hay nada que reenviar
     }
-    if (validItems.length !== items.length) await writeSentPdfsIndex(validItems);
+    if (cambio) await writeSentPdfsIndex(validItems);
     setSentPdfs(validItems);
   }, []);
 
@@ -1611,22 +1624,25 @@ export default function PendienteFirmaIndex() {
           onPress: async () => {
             setSending(true); setSendResults([]);
             setSendProgress({ done: 0, total: selectedIds.length, current: "Iniciando..." });
-            const results = []; const toWorkOrders = []; const tempPdfsByOrder = {};
-            
+            const results = [];
+            const listos = []; // { orderId, fileName, item } -> PDF ya guardado en "PDFs Pendientes"
+            // Ritmo según el teléfono (lotes más chicos y pausas en equipos con poca memoria)
+            const { maxOrdenesPorEnvioFirma: TAM_LOTE, pausaMs } = ajustesDispositivo();
+            await marcarActividad("FIRMA_ENVIO", { ordenes: selectedIds });
+
             try {
+              // ===== 1) Generar cada PDF y GUARDARLO PRIMERO en el teléfono =====
+              // Si la app se cierra a medio envío (falta de memoria), el PDF firmado ya está
+              // en "PDFs Pendientes" y se puede reenviar. El Base64 no se queda en memoria.
               for (let i = 0; i < selectedIds.length; i++) {
                 const orderId = String(selectedIds[i] || "").trim();
                 setSendProgress((p) => ({ ...p, current: `PDF #${orderId}` }));
                 await new Promise((r) => setTimeout(r, 10));
-                
+
                 try {
                   const pending = await getPendingSignForOrder({ apiClient: api, token, orderId });
                   const ordenFull = await fetchOrdenFullForPdf({ apiClient: api, token, orderId });
-                  const tipo = await resolveEquipmentTypeForPdf({
-                    orderId,
-                    pending,
-                    ordenFull,
-                  });
+                  const tipo = await resolveEquipmentTypeForPdf({ orderId, pending, ordenFull });
                   const tecnicoNombreFinal = String(user?.nombre || user?.name || user?.fullName || user?.displayName || user?.username || "").trim();
 
                   const html = await buildMantenimientoHtml({
@@ -1642,107 +1658,108 @@ export default function PendienteFirmaIndex() {
 
                   const pdfResult = await generateMaintenancePdfFile({ html });
                   const fileName = buildShortPdfFileName({ tipo, orderId });
-
-                  tempPdfsByOrder[orderId] = { orderId, tempUri: pdfResult.uri, fileName, clienteEmail: email, clienteNombre: nombre, clienteCargo: cargo, comentarioCliente: comentario };
-                  if (!pdfResult.base64) throw new Error("El PDF se generó vacío.");
-
-                  toWorkOrders.push({
-                    OrderId: orderId, WorkOrderHeader: { Orderid: orderId, Email: email },
-                    WorkOrderUserStatusSet: [{ UserStText: "0300", Langu: "ES", Inactive: "" }, { UserStText: "0400", Langu: "ES", Inactive: "X" }],
-                    Attachments: [{ DocId: orderId, FileName: fileName, MimeType: "application/pdf", Base64: pdfResult.base64 }],
+                  const guardado = await saveFailedSignaturePdf({
+                    orderId, tempUri: pdfResult.uri, fileName,
+                    clienteEmail: email, clienteNombre: nombre, clienteCargo: cargo, comentarioCliente: comentario,
+                    reason: "Firmado; pendiente de envío a SAP",
                   });
-                  registrarBitacora({ accion: "FIRMA", paso: PASO.GUARDADO, orden: orderId, mensaje: "PDF firmado generado", archivo: fileName });
+                  await FileSystem.deleteAsync(pdfResult.uri, { idempotent: true }).catch(() => {});
+                  listos.push({ orderId, fileName, item: guardado });
+
+                  registrarBitacora({ accion: "FIRMA", paso: PASO.GUARDADO, orden: orderId, mensaje: "PDF firmado generado y guardado", archivo: guardado?.uri || fileName });
                   setSendProgress((p) => ({ ...p, done: p.done + 1, current: `PDF listo #${orderId}` }));
                 } catch (err) {
                   registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: orderId, mensaje: `No se pudo armar el PDF: ${getSapErrorDetail(err, "Fallo armando orden.")}` });
                   results.push({ orderId, ok: false, msg: getSapErrorDetail(err, "Fallo armando orden."), fileName: "", uri: "" });
                   setSendProgress((p) => ({ ...p, done: p.done + 1 }));
                 }
+                await pausa(pausaMs); // deja respirar la memoria entre PDFs en equipos lentos
               }
 
-              if (!toWorkOrders.length) {
+              if (!listos.length) {
                 setSendResults(results);
                 setLastSendSummary(results);
                 setShowSendSummaryModal(true);
                 return;
               }
 
-              const firstOrderId = String(
-                toWorkOrders?.[0]?.OrderId || selectedIds?.[0] || "SIN_ORDEN"
-              ).trim();
-
-              const bulkPayload = {
-                BulkId: buildWorkOrderBulkId({
-                  firstOrderId,
-                }),
-                WorkOrderSet: toWorkOrders,
+              const workOrderBulkEndpoint = "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderBulkSet";
+              const armarWorkOrder = (l, base64OrRef) => ({
+                OrderId: l.orderId, WorkOrderHeader: { Orderid: l.orderId, Email: email },
+                WorkOrderUserStatusSet: [{ UserStText: "0300", Langu: "ES", Inactive: "" }, { UserStText: "0400", Langu: "ES", Inactive: "X" }],
+                Attachments: [{ DocId: l.orderId, FileName: l.fileName, MimeType: "application/pdf", Base64: base64OrRef }],
+              });
+              // Pasa el PDF de "Pendientes" a "Enviados" (mismo archivo)
+              const marcarEnviado = async (l, nota = "") => {
+                const noEnv = await readFailedPdfsIndex();
+                await writeFailedPdfsIndex(noEnv.filter((x) => x.id !== l.item?.id));
+                const env = await readSentPdfsIndex();
+                await writeSentPdfsIndex([{ ...l.item, reason: nota }, ...env]);
+              };
+              const marcarError = async (l, msg) => {
+                const noEnv = await readFailedPdfsIndex();
+                await writeFailedPdfsIndex(noEnv.map((x) => (x.id === l.item?.id ? { ...x, reason: msg } : x)));
               };
 
-              const workOrderBulkEndpoint =
-                "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderBulkSet";
+              // ===== 2) Enviar en lotes chicos (el Base64 se lee solo para el lote en curso) =====
+              for (let i = 0; i < listos.length; i += TAM_LOTE) {
+                const lote = listos.slice(i, i + TAM_LOTE);
+                setSendProgress((p) => ({ ...p, current: `Enviando ${i + 1}-${i + lote.length} de ${listos.length}` }));
+                const bulkId = buildWorkOrderBulkId({ firstOrderId: lote[0].orderId });
 
-              console.log("[PENDIENTE_FIRMA][BULK_ID]", {
-                BulkId: bulkPayload.BulkId,
-                firstOrderId,
-                deviceModel: getDeviceModelForBulkId(),
-                totalOrders: toWorkOrders.length,
-              });
-
-              logSapPayload(
-                "[PENDIENTE_FIRMA][BULK_PAYLOAD_FINAL]",
-                bulkPayload,
-                { stripBase64: true }
-              );
-
-              if (!online) {
-                await upsertSapQueueItem({ type: "PENDIENTE_FIRMA_BULK_0300", orderId: bulkPayload.BulkId, endpoint: workOrderBulkEndpoint, method: "POST", dedupeKey: `PENDIENTE_FIRMA_BULK_0300:${bulkPayload.BulkId}`, payload: bulkPayload });
-                for (const item of toWorkOrders) {
-                  const orderId = String(item?.OrderId || "").trim();
-                  await setLocalStatusPatch(userEmail, orderId, "0300");
-                  const tempPdf = tempPdfsByOrder[orderId];
-                  let offlinePdfItem = null;
-                  if (tempPdf?.tempUri) { offlinePdfItem = await saveSentSignaturePdf(tempPdf); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
-                  results.push({ orderId, ok: true, msg: "Guardado offline.", fileName: offlinePdfItem?.fileName || tempPdf?.fileName || "", uri: offlinePdfItem?.uri || "" });
+                if (!online) {
+                  // Sin internet: a la cola con referencia al archivo (no se carga el PDF en memoria)
+                  const wos = [];
+                  for (const l of lote) wos.push(armarWorkOrder(l, await refPdfParaCola(l.item.uri, l.orderId)));
+                  await upsertSapQueueItem({ type: "PENDIENTE_FIRMA_BULK_0300", orderId: bulkId, endpoint: workOrderBulkEndpoint, method: "POST", dedupeKey: `PENDIENTE_FIRMA_BULK_0300:${bulkId}`, payload: { BulkId: bulkId, WorkOrderSet: wos } });
+                  for (const l of lote) {
+                    await setLocalStatusPatch(userEmail, l.orderId, "0300");
+                    await marcarEnviado(l, "En cola: se enviará al tener internet");
+                    results.push({ orderId: l.orderId, ok: true, msg: "Guardado offline.", fileName: l.item?.fileName || l.fileName, uri: l.item?.uri || "" });
+                  }
+                  continue;
                 }
-                await loadSentPdfs();
-              } else {
+
                 try {
-                  toWorkOrders.forEach((w) => registrarBitacora({ accion: "FIRMA", paso: PASO.ENVIANDO, orden: w?.OrderId, ref: bulkPayload.BulkId, extra: { ordenes: toWorkOrders.length } }));
+                  const wos = [];
+                  for (const l of lote) {
+                    const b64 = await FileSystem.readAsStringAsync(l.item.uri, { encoding: "base64" });
+                    wos.push(armarWorkOrder(l, b64));
+                  }
+                  const bulkPayload = { BulkId: bulkId, WorkOrderSet: wos };
+                  console.log("[PENDIENTE_FIRMA][BULK_ID]", { BulkId: bulkId, totalOrders: wos.length, deviceModel: getDeviceModelForBulkId() });
+                  logSapPayload("[PENDIENTE_FIRMA][BULK_PAYLOAD_FINAL]", bulkPayload, { stripBase64: true });
+                  lote.forEach((l) => registrarBitacora({ accion: "FIRMA", paso: PASO.ENVIANDO, orden: l.orderId, ref: bulkId, extra: { ordenes: lote.length } }));
+
                   const bulkRes = await api.post(workOrderBulkEndpoint, bulkPayload, { headers: token ? { Authorization: `Bearer ${token}` } : undefined, timeout: 300000 });
                   // SAP puede responder 200 y aun así rechazar alguna orden o su PDF: se revisa el Return
-                  const { porOrden: erroresSap, generales } = erroresEnvioMasivo(bulkRes?.data, toWorkOrders.map((w) => w?.OrderId));
+                  const { porOrden: erroresSap, generales } = erroresEnvioMasivo(bulkRes?.data, lote.map((l) => l.orderId));
                   if (generales.length) console.log("[PENDIENTE_FIRMA][BULK] Mensajes SAP sin orden:", generales);
-                  for (const item of toWorkOrders) {
-                    const orderId = String(item?.OrderId || "").trim();
-                    const tempPdf = tempPdfsByOrder[orderId];
-                    const errSap = erroresSap[orderId.replace(/^0+(?=\d)/, "")];
+
+                  for (const l of lote) {
+                    const errSap = erroresSap[l.orderId.replace(/^0+(?=\d)/, "")];
                     if (errSap) {
-                      registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: orderId, ref: bulkPayload.BulkId, mensaje: errSap });
-                      let failedPdfItem = null;
-                      if (tempPdf?.tempUri) { failedPdfItem = await saveFailedSignaturePdf({ ...tempPdf, reason: errSap }); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
-                      results.push({ orderId, ok: false, msg: `SAP: ${errSap}`, fileName: failedPdfItem?.fileName || tempPdf?.fileName || "", uri: failedPdfItem?.uri || "" });
-                      continue;
+                      await marcarError(l, errSap);
+                      registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: l.orderId, ref: bulkId, mensaje: errSap });
+                      results.push({ orderId: l.orderId, ok: false, msg: `SAP: ${errSap}`, fileName: l.item?.fileName || l.fileName, uri: l.item?.uri || "" });
+                    } else {
+                      await marcarEnviado(l);
+                      registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_OK, orden: l.orderId, ref: bulkId, archivo: l.item?.uri });
+                      results.push({ orderId: l.orderId, ok: true, msg: "Enviado a SAP.", fileName: l.item?.fileName || l.fileName, uri: l.item?.uri || "" });
                     }
-                    let sentPdfItem = null;
-                    if (tempPdf?.tempUri) { sentPdfItem = await saveSentSignaturePdf(tempPdf); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
-                    registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_OK, orden: orderId, ref: bulkPayload.BulkId, archivo: sentPdfItem?.uri || tempPdf?.fileName });
-                    results.push({ orderId, ok: true, msg: "Enviado a SAP.", fileName: sentPdfItem?.fileName || tempPdf?.fileName || "", uri: sentPdfItem?.uri || "" });
                   }
-                  await loadSentPdfs();
-                  await loadFailedPdfs();
                 } catch (sendErr) {
                   const msg = getSapErrorDetail(sendErr, "No se pudo enviar el paquete a SAP.");
-                  toWorkOrders.forEach((w) => registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: w?.OrderId, ref: bulkPayload.BulkId, mensaje: msg }));
-                  for (const item of toWorkOrders) {
-                    const orderId = String(item?.OrderId || "").trim();
-                    const tempPdf = tempPdfsByOrder[orderId];
-                    let failedPdfItem = null;
-                    if (tempPdf?.tempUri) { failedPdfItem = await saveFailedSignaturePdf({ ...tempPdf, reason: msg }); await FileSystem.deleteAsync(tempPdf.tempUri, { idempotent: true }).catch(() => {}); }
-                    results.push({ orderId, ok: false, msg: `Error: ${msg}.`, fileName: failedPdfItem?.fileName || tempPdf?.fileName || "", uri: failedPdfItem?.uri || "" });
+                  for (const l of lote) {
+                    await marcarError(l, msg);
+                    registrarBitacora({ accion: "FIRMA", paso: PASO.SAP_ERROR, orden: l.orderId, ref: bulkId, mensaje: msg });
+                    results.push({ orderId: l.orderId, ok: false, msg: `Error: ${msg}.`, fileName: l.item?.fileName || l.fileName, uri: l.item?.uri || "" });
                   }
-                  await loadFailedPdfs();
                 }
+                await pausa(pausaMs);
               }
+              await loadSentPdfs();
+              await loadFailedPdfs();
 
               setSendResults([...results]);
               const okSet = new Set(results.filter((r) => r.ok).map((r) => String(r.orderId)));
@@ -1753,8 +1770,10 @@ export default function PendienteFirmaIndex() {
               setLastSendSummary([...results]);
               setShowSendSummaryModal(true);
               if (results.filter((r) => !r.ok).length === 0) { setSelectMode(false); clearSelection(); resetFirmaFields(); }
-            } catch (globalErr) { Alert.alert("Error Global", "Ocurrió un fallo general."); }
-            finally { setSending(false); setSendProgress((p) => ({ ...p, current: "" })); }
+            } catch (globalErr) {
+              Alert.alert("Error", `Ocurrió un fallo general. Los PDFs firmados que alcanzaron a generarse están en "PDFs Pendientes".\n\n${globalErr?.message || ""}`);
+            }
+            finally { await terminarActividad(); setSending(false); setSendProgress((p) => ({ ...p, current: "" })); }
           },
         },
       ]

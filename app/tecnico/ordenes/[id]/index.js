@@ -81,6 +81,7 @@ import {
   cargarComponentes,
   componentesFrescos,
 } from "../../../../src/offline/componentesTecnicoCache";
+import { marcarActividad, terminarActividad } from "../../../../src/offline/perfilDispositivo";
 
 /* ====================== Paleta SAP Fiori (Horizon) ====================== */
 const FIORI = {
@@ -2073,9 +2074,8 @@ export default function DetalleOrden() {
         baseParaParche,
       ]);
       // FMS NUEVO - FIN
-      const resetBySap = await reconciliarCronometroConSap(
-        String(baseOrden?.Orderid || orderIdParam), baseOrden,
-      );
+      // (Se quitó la llamada a reconciliarCronometroConSap: la función ya no existe en
+      //  esta versión y tronaba al abrir órdenes que no estaban en caché.)
 
       let shortTextHeader = "";
       try {
@@ -3437,6 +3437,7 @@ export default function DetalleOrden() {
 
       setPendingFinalize({
         orderId,
+        pdfUri,
         finishMs,
         selectedIds,
         change0300WithPdfPayload,
@@ -3489,7 +3490,17 @@ export default function DetalleOrden() {
     }
   };
 
-  const continuarFinalizacionDespuesPreview = async () => {
+  // Envuelve la finalización: si la app se cierra a medio proceso, al reabrir se avisa
+  const continuarFinalizacionDespuesPreview = async (...args) => {
+    await marcarActividad("FINALIZAR_ORDEN", { orden: pendingFinalize?.orderId || null });
+    try {
+      return await continuarFinalizacionDespuesPreviewInterno(...args);
+    } finally {
+      await terminarActividad();
+    }
+  };
+
+  const continuarFinalizacionDespuesPreviewInterno = async () => {
     if (!pendingFinalize?.orderId) {
       setShowMantPreview(false);
       return;
@@ -3513,6 +3524,9 @@ export default function DetalleOrden() {
     // El PDF NO se lee a Base64 en memoria: se copia a un archivo de la cola y el
     // paquete lleva solo una referencia. La cola lo lee al enviar.
     let pdfLocalRef;
+    // El PDF generado en la vista previa (antes "pdfUri" no estaba definido aquí y la
+    // finalización tronaba con "No se pudo preparar el PDF").
+    const pdfUri = pendingFinalize?.pdfUri || mantPdfUri;
     try {
       if (!pdfUri) throw new Error("No hay archivo PDF preparado.");
       pdfLocalRef = await prepararPdfFinalizacionParaCola(pdfUri, orderId);
@@ -4064,7 +4078,10 @@ export default function DetalleOrden() {
         }
       />
 
-      {/* FMS NUEVO - INICIO: botón Crear aviso reactivado */}
+      {/* FMS NUEVO - INICIO: botón Crear aviso reactivado.
+          Solo aparece cuando la orden ya se puede trabajar: check-in hecho y TBM/KY
+          registrado (estatus 0200 EN PROCESO), y no es Carta No Mantto ni está finalizada. */}
+      {canStartTimer && (
       <TouchableOpacity
         style={styles.fab}
         activeOpacity={0.85}
@@ -4091,6 +4108,7 @@ export default function DetalleOrden() {
           Crear aviso
         </Text>
       </TouchableOpacity>
+      )}
       {/* FMS NUEVO - FIN */}
 
       <ModalesDetalleOrden

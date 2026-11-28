@@ -2,12 +2,13 @@
 // Precarga en segundo plano el detalle de los avisos de la lista, para que al
 // abrir un aviso se muestre al instante (misma caché que usa detalles.js).
 import api from "./api";
+import { ajustesDispositivo } from "../offline/perfilDispositivo";
 import { isOnline } from "../offline/net";
 import { esReciente, TTL } from "../offline/frescura";
 import { loadAveriaDetailCache, saveAveriaDetailCache } from "../offline/averiasCache";
 
 const LIMITE = 30; // avisos más recientes de la lista
-const CONCURRENCIA = 3;
+const concurrencia = () => ajustesDispositivo().concurrencia; // según el teléfono
 
 /** Misma consulta que hace la pantalla de detalle */
 export async function fetchAvisoDetalleOnline(averiaid) {
@@ -57,7 +58,7 @@ export function precargarDetallesAvisos(avisoIds = []) {
           } catch {}
         }
       };
-      await Promise.all(Array.from({ length: CONCURRENCIA }, worker));
+      await Promise.all(Array.from({ length: concurrencia() }, worker));
     } finally {
       enCurso = null;
     }

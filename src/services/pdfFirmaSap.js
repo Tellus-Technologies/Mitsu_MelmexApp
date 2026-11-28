@@ -2,6 +2,7 @@
 // PDF de "pendiente de firma": reenvío individual a SAP y lectura de errores del envío masivo.
 import api from "./api";
 import * as FileSystem from "expo-file-system/legacy";
+import { resolverUriLocal } from "../offline/archivosLocales";
 
 const ENDPOINT_ORDEN = "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderSet";
 
@@ -21,10 +22,10 @@ export function nombrePdfSap(item) {
  */
 export async function reenviarPdfFirma({ orderId, uri, fileName }) {
   if (!s(orderId)) throw new Error("Falta la orden.");
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info?.exists) throw new Error("El PDF ya no existe en el teléfono.");
+  const real = await resolverUriLocal(uri);
+  if (!real) throw new Error("El PDF ya no existe en el teléfono.");
 
-  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: "base64" });
+  const base64 = await FileSystem.readAsStringAsync(real, { encoding: "base64" });
   if (!base64) throw new Error("El PDF está vacío.");
 
   const body = {
@@ -71,4 +72,24 @@ export function erroresEnvioMasivo(data, ordenes = []) {
   });
 
   return { porOrden, generales };
+}
+
+/**
+ * Copia un PDF a la carpeta de la cola SAP y regresa la referencia que entiende la cola
+ * (__sapQueueLocalFileV1). Así el Base64 NO se carga en memoria al encolar: la cola lo
+ * lee justo al enviar, un paquete a la vez, y borra su copia al terminar.
+ */
+export async function refPdfParaCola(uriPdf, orderId) {
+  const carpeta = `${FileSystem.documentDirectory}sap_queue_files/`;
+  const infoCarpeta = await FileSystem.getInfoAsync(carpeta);
+  if (!infoCarpeta.exists) await FileSystem.makeDirectoryAsync(carpeta, { intermediates: true });
+  const safe = String(orderId || "orden").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const destino = `${carpeta}firma_${safe}_${Date.now()}_${Math.random().toString(16).slice(2)}.pdf`;
+  const origen = (await resolverUriLocal(uriPdf)) || uriPdf;
+  await FileSystem.copyAsync({ from: origen, to: destino });
+  const info = await FileSystem.getInfoAsync(destino);
+  if (!info.exists || (typeof info.size === "number" && info.size < 200)) {
+    throw new Error("No se pudo preparar el PDF para la cola.");
+  }
+  return { __sapQueueLocalFileV1: true, uri: destino, dataUrlPrefix: "", createdAt: Date.now() };
 }

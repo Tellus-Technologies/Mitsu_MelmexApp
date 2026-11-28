@@ -26,6 +26,7 @@ import {
   lineaBitacora,
 } from "../../src/offline/bitacora";
 import { getSapQueueDiagnostics } from "../../src/offline/sapQueue";
+import { ajustesDispositivo } from "../../src/offline/perfilDispositivo";
 import { useAuth } from "../../src/context/AuthContext";
 import { useSapEmployee } from "../../src/context/SapEmployeeContext";
 import { usePermissions } from "../../src/core/permissions/usePermissions";
@@ -297,6 +298,10 @@ export default function DiagnosticoScreen() {
     origen: origenPerfil || "—",
     vista: mantenimientoRoute || "Sin acceso a Mantenimiento",
     permisos: permisos.join(", ") || "—",
+    perfilTelefono: (() => {
+      const p = ajustesDispositivo();
+      return `${p.nivel}${p.motivos?.length ? ` (${p.motivos.join(", ")})` : ""} · ${p.concurrencia} descargas a la vez · firmas en lotes de ${p.maxOrdenesPorEnvioFirma}`;
+    })(),
   };
 
   // Caja negra: resumen de envíos a SAP + estado de colas
@@ -1036,6 +1041,7 @@ export default function DiagnosticoScreen() {
                 <InfoRow label="Estatus SAP" value={sesionInfo.estatus} danger={!String(sesionInfo.estatus).startsWith("3")} />
                 <InfoRow label="Perfil leído de" value={sesionInfo.origen} />
                 <InfoRow label="Vista asignada" value={sesionInfo.vista} />
+                <InfoRow label="Modo de trabajo del teléfono" value={sesionInfo.perfilTelefono} danger={!String(sesionInfo.perfilTelefono).startsWith("NORMAL")} />
               </Section>
 
               <Section title="Aplicación">

@@ -1,6 +1,7 @@
 // src/offline/prefetchOrdenesTecnico.js
 
 import api from "../services/api";
+import { ajustesDispositivo } from "./perfilDispositivo";
 import {
   fetchEquipmentType,
   getEquipmentTypeFromOrder,
@@ -1251,7 +1252,8 @@ async function runPrefetchOrdenesTecnicoDetalles({
     3,
     Math.max(
       1,
-      Number(concurrency) || 1,
+      // En teléfonos con poca memoria se baja el número de descargas simultáneas
+      Math.min(Number(concurrency) || 1, ajustesDispositivo().concurrencia),
     ),
   );
 
@@ -1310,7 +1312,7 @@ export function prefetchOrdenesTecnicoDetalles(
    */
   const requestedIds = allRequestedIds.slice(
     0,
-    MAX_DETAIL_CACHE_ITEMS,
+    Math.min(MAX_DETAIL_CACHE_ITEMS, ajustesDispositivo().maxDetalles),
   );
 
   const normalizedOptions = {

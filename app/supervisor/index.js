@@ -1,6 +1,7 @@
 // app/supervisor/index.js
 
 import React from "react";
+import AvisoDispositivo from "../../src/components/dispositivo/AvisoDispositivo";
 import {
   View,
   Text,
@@ -166,6 +167,7 @@ export default function SupervisorHome() {
       />
 
       <Header title="Inicio Supervisor" />
+      <AvisoDispositivo />
 
       <FlatList
         data={TILES}

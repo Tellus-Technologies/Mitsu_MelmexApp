@@ -38,7 +38,28 @@ const AuthContext = createContext(null);
   Días permitidos para entrar a la app sin internet
   después de haber iniciado sesión correctamente al menos una vez.
 */
-const LOCAL_SESSION_DAYS = 15;
+// Días que el usuario puede entrar SIN internet después de su última validación en línea.
+// Cada refresh exitoso (automático, con internet) vuelve a contar desde cero.
+const LOCAL_SESSION_DAYS = 30;
+
+// ¿El refresh falló porque Microsoft rechazó la sesión (hay que volver a iniciar sesión)
+// o fue algo temporal (red lenta, timeout, servidor caído)? Solo lo primero cierra sesión.
+function esRechazoDefinitivo(e) {
+  const t = `${e?.code || ""} ${e?.error || ""} ${e?.params?.error || ""} ${e?.message || e || ""}`.toLowerCase();
+  return (
+    t.includes("invalid_grant") ||
+    t.includes("interaction_required") ||
+    t.includes("consent_required") ||
+    t.includes("login_required") ||
+    t.includes("aadsts700082") || // refresh token vencido por inactividad
+    t.includes("aadsts700084") || // refresh token de SPA vencido (24 h)
+    t.includes("aadsts50173") || // contraseña cambiada / sesión revocada
+    t.includes("aadsts50078") || t.includes("aadsts50079") || // MFA requerido
+    t.includes("aadsts70043") || t.includes("aadsts70008") || // token expirado/revocado
+    t.includes("aadsts50057") || // cuenta deshabilitada
+    t.includes("invalid_client")
+  );
+}
 
 /*
   PKCE / SSO:
@@ -385,6 +406,7 @@ export const AuthProvider = ({ children }) => {
       if (!accessToken) {
         return { ok: false, reason: "no_access_token_in_refresh" };
       }
+      globalThis.__AUTH_REFRESH_FAIL__ = null;
 
       const expAt =
         Date.now() +
@@ -417,8 +439,16 @@ export const AuthProvider = ({ children }) => {
 
       return { ok: true, accessToken, expiresAt: expAt };
     } catch (e) {
-      console.log("[REFRESH TOKEN ERROR]", e?.message || e);
-      return { ok: false, reason: e?.message || "refresh_failed" };
+      const definitivo = esRechazoDefinitivo(e);
+      console.log("[REFRESH TOKEN ERROR]", definitivo ? "(definitivo)" : "(temporal)", e?.message || e);
+      // api.js lo consulta antes de cerrar sesión por un 401
+      globalThis.__AUTH_REFRESH_FAIL__ = definitivo ? "definitivo" : "temporal";
+      registrarBitacora({
+        accion: "SESION",
+        paso: definitivo ? PASO.SAP_ERROR : PASO.INFO,
+        mensaje: `Refresh de token ${definitivo ? "rechazado por Microsoft" : "falló temporalmente"}: ${String(e?.message || e).slice(0, 200)}`,
+      });
+      return { ok: false, reason: e?.message || "refresh_failed", definitivo };
     }
   };
 
@@ -625,12 +655,28 @@ export const AuthProvider = ({ children }) => {
           }
 
           /*
-            Si hay internet y aun así no se pudo refrescar,
+            Falla TEMPORAL (red lenta, timeout, servidor): no se cierra sesión.
+            Se entra con la sesión local si sigue vigente y se reintenta después.
+          */
+          if (!refreshed?.definitivo && storedUser) {
+            const lsu = localSessionUntil || getLocalSessionUntilMs();
+            if (isLocalSessionValid(lsu)) {
+              console.log("[AUTH] Refresh falló por algo temporal: se entra con la sesión local.");
+              setToken(storedToken || null);
+              setUser(parsedUser);
+              setOfflineMode(true);
+              return;
+            }
+          }
+
+          /*
+            Microsoft rechazó la sesión (o la sesión local venció):
             cerramos la sesión anterior, PERO conservamos un posible
             verifier PKCE que pertenezca al login que está regresando.
+            Las colas y PDFs pendientes NO se borran (solo datos de sesión).
           */
           console.log(
-            "[AUTH] Refresh falló online. Limpiando sesión anterior sin tocar PKCE."
+            "[AUTH] Refresh rechazado. Limpiando sesión anterior sin tocar PKCE."
           );
 
           await clearSessionLocal({ preserveSso: true });

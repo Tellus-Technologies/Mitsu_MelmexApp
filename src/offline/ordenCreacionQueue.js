@@ -2,6 +2,7 @@
 // Creación de órdenes de mantenimiento "guardar primero, enviar después".
 // Una creación por aviso. El estado cambia cuando SAP responde y la app lo ve.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { conRescateDeEspacio } from "./rescateEspacio";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState } from "react-native";
@@ -71,7 +72,7 @@ function mutar(fn) {
     const m = await leer();
     const res = await fn(m);
     try {
-      if (k) await AsyncStorage.setItem(k, JSON.stringify(m));
+      if (k) await conRescateDeEspacio(() => AsyncStorage.setItem(k, JSON.stringify(m)), "colaCrearOrden");
     } catch {}
     const snap = { ...m };
     listeners.forEach((l) => {
