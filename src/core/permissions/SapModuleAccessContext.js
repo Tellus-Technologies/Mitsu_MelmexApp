@@ -7,13 +7,16 @@ import {useSapEmployee, correoAutenticadoRH} from "../../context/SapEmployeeCont
 import {consultarModulosAutorizadosSAP} from "./sapModuleCatalogService";
 const Context = createContext(null);
 const CACHE = "sap:module-access:qas:v1", MAX = 24*60*60*1000;
+// Sin internet se aceptan los permisos guardados hasta 30 días (igual que la sesión local);
+// con internet se revalidan cada 24 h.
+const MAX_OFFLINE = 30*24*60*60*1000;
 const initial = {key:"", revision:-1, loading:false, moduleCodes:[], error:"", verifiedAt:0};
 const str = x => String(x ?? "").trim();
-async function readCache(key) {
+async function readCache(key, maxAge = MAX) {
   try {
     const d = JSON.parse(await AsyncStorage.getItem(CACHE) || "null");
     const age = Date.now() - Number(d?.verifiedAt);
-    if (d?.key !== key || !Number.isFinite(age) || age < 0 || age >= MAX || !Array.isArray(d?.moduleCodes) || d.moduleCodes.some(x => !["Z001","Z002"].includes(x))) return null;
+    if (d?.key !== key || !Number.isFinite(age) || age < 0 || age >= maxAge || !Array.isArray(d?.moduleCodes) || d.moduleCodes.some(x => !["Z001","Z002"].includes(x))) return null;
     return d;
   } catch { return null; }
 }
@@ -49,7 +52,7 @@ export function SapModuleAccessProvider({children}) {
     (async()=>{
       try {
         const red = await NetInfo.fetch();
-        if(red.isConnected === false || red.isInternetReachable === false){const d=await readCache(key);finish(d,d?"":"Sin permisos SAP guardados vigentes.");return;}
+        if(red.isConnected === false || red.isInternetReachable === false){const d=await readCache(key, MAX_OFFLINE);finish(d,d?"":"Sin permisos SAP guardados vigentes.");return;}
         const moduleCodes=await consultarModulosAutorizadosSAP(employee);
         if(!live)return;
         const data={key,moduleCodes,verifiedAt:Date.now()};
@@ -60,7 +63,7 @@ export function SapModuleAccessProvider({children}) {
         if(!live)return;
         const network=!e?.response?.status && /network|timeout|ECONNABORTED|ENETUNREACH/i.test(`${e?.code} ${e?.message}`);
         if(!network){try{await AsyncStorage.removeItem(CACHE);}catch{}}
-        const d=network?await readCache(key):null;
+        const d=network?await readCache(key, MAX_OFFLINE):null;
         finish(d,d?"":"No fue posible validar los modulos en SAP.");
       }
     })();

@@ -1,8 +1,19 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
-  View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator,
-  TextInput, Platform, Alert, Pressable, Modal, ScrollView
+  View,
+  Text,
+  FlatList,
+  TouchableOpacity,
+  StyleSheet,
+  ActivityIndicator,
+  TextInput,
+  Platform,
+  Alert,
+  Pressable,
+  Modal,
 } from "react-native";
+// ScrollView que sube el campo enfocado arriba del teclado
+import ScrollView from "../../../src/components/teclado/ScrollConTeclado";
 import NetInfo from "@react-native-community/netinfo";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { useFocusEffect } from "@react-navigation/native";

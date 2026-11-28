@@ -48,6 +48,8 @@ const PERFIL_PERMITIDO = [
   "registerType", "authorisedRegister", "centerCode", "scheduleCode",
   "scheduleDetail", "role", "groupPerson", "groupPersonDescription",
   "relationJob", "relationJobDescription", "numeroConfirmadoEnSAP",
+  // Necesarios para los permisos por módulo (Z001/Z002) al entrar SIN internet
+  "personalArea", "personalAreaDescription", "positionCode",
   // Conservar los valores originales de comida provenientes de EmployeeSet.
   "timeFoodSchedule", "timeFood",
 ];

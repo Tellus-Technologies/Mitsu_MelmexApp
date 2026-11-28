@@ -9,12 +9,13 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  ScrollView,
   Alert,
   Platform,
   Modal,
   ActivityIndicator,
 } from "react-native";
+// ScrollView que sube el campo enfocado arriba del teclado
+import ScrollView from "../../../../src/components/teclado/ScrollConTeclado";
 import Header from "../../../../src/components/Header";
 import { useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";

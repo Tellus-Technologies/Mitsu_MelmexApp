@@ -6,11 +6,42 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  ScrollView,
   ActivityIndicator,
   Alert,
 } from "react-native";
+// ScrollView que sube el campo enfocado arriba del teclado
+import ScrollView from "../../../../src/components/teclado/ScrollConTeclado";
 import Header from "../../../../src/components/Header";
+import { loadOrdenTecnicoDetail } from "../../../../src/offline/ordenesTecnicoCache";
+import { ordenRecordada } from "../../../../src/offline/ordenSeleccionada";
+import { outboxAdd } from "../../../../src/offline/db";
+import { isOnline as hayInternet } from "../../../../src/offline/net";
+import { registrar as registrarBitacora, PASO } from "../../../../src/offline/bitacora";
+
+// Fecha SAP "/Date(ms)/", "yyyyMMdd" o ISO -> ISO (para StartDate)
+function fechaSapAIso(v) {
+  const t = String(v ?? "").trim();
+  if (!t) return null;
+  const m = t.match(/\/Date\((\d+)/);
+  if (m) return new Date(Number(m[1])).toISOString();
+  if (/^\d{8}$/.test(t)) return new Date(`${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}T12:00:00`).toISOString();
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// Sin internet: arma los datos de la carta con lo guardado en el teléfono
+async function datosCartaDesdeTelefono(orderid) {
+  const det = (await loadOrdenTecnicoDetail(String(orderid)))?.data || ordenRecordada(orderid);
+  if (!det) return null;
+  return {
+    Orderid: det.Orderid || det.OrderId || String(orderid),
+    Equipment: det.Equipment || det.equipment || "",
+    StartDate: fechaSapAIso(det.StartDate || det.start_date || det.BasicStart),
+    razon_social: det.razon_social || det.cliente || "",
+    direccion: det.direccion || "",
+    _desdeTelefono: true,
+  };
+}
 import { useLocalSearchParams, router } from "expo-router";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { useOrdenesTecnico } from "../../../../src/context/OrdenesTecnicoContext";
@@ -113,7 +144,13 @@ export default function CartaNoMantenimientoForm() {
       try {
         setLoading(true);
 
-        const d = await fetchDatosNoMantenimiento(String(orderid));
+        let d = null;
+        try {
+          d = await fetchDatosNoMantenimiento(String(orderid));
+        } catch (errRed) {
+          d = await datosCartaDesdeTelefono(orderid);
+          if (!d) throw errRed;
+        }
 
         if (!alive) return;
 
@@ -140,8 +177,7 @@ export default function CartaNoMantenimientoForm() {
           setMesAfecto(`${meses[dt.getMonth()]} ${dt.getFullYear()}`);
         }
       } catch (e) {
-        console.error(e);
-        Alert.alert("Error", "No se pudieron cargar los datos.");
+        console.log("[CARTA NO MANTTO] Sin datos:", e?.message || e);
       } finally {
         if (alive) setLoading(false);
       }
@@ -213,6 +249,31 @@ export default function CartaNoMantenimientoForm() {
       motivo_no_mantenimiento: descripcionTrim,
     };
 
+    // Sin internet: se guarda en la cola del teléfono y se envía sola al volver la señal
+    if (!(await hayInternet())) {
+      try {
+        setSaving(true);
+        await outboxAdd({
+          id: `carta_${orderId}_${Date.now()}`,
+          type: "CARTA_NO_MANTTO",
+          request: { method: "POST", url: "/api/carta-no-mantenimiento", body: payload },
+          dedupeKey: `CARTA_NO_MANTTO:${orderId}`,
+        });
+        await patchLocalStatus0600(orderId);
+        registrarBitacora({ accion: "CARTA_NO_MANTTO", paso: PASO.ENCOLADO, orden: orderId, mensaje: "Carta guardada sin internet" });
+        Alert.alert(
+          "Guardada sin internet",
+          `La carta de la orden #${orderId} quedó guardada en el teléfono y se enviará a SAP en cuanto haya señal.`,
+          [{ text: "Volver al detalle", onPress: () => volverAlDetalleOrden(orderId) }],
+        );
+      } catch (eCola) {
+        Alert.alert("Error", "No se pudo guardar la carta en el teléfono.");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     try {
       setSaving(true);
 
@@ -275,16 +336,30 @@ export default function CartaNoMantenimientoForm() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator />
+      <View style={styles.page}>
+        <Header title="Carta No Mantto" />
+        <View style={styles.center}>
+          <ActivityIndicator />
+        </View>
       </View>
     );
   }
 
   if (!datos) {
     return (
-      <View style={styles.center}>
-        <Text>No hay datos para la orden.</Text>
+      <View style={styles.page}>
+        <Header title="Carta No Mantto" />
+        <View style={[styles.center, { padding: 24 }]}>
+          <Text style={{ textAlign: "center", fontSize: 15, color: "#344054", marginBottom: 16 }}>
+            No hay datos de esta orden en el teléfono. Conéctate a internet para cargar la carta.
+          </Text>
+          <TouchableOpacity
+            onPress={() => (router.canGoBack() ? router.back() : volverAlDetalleOrden())}
+            style={{ backgroundColor: "#0A6ED1", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 10 }}
+          >
+            <Text style={{ color: "#fff", fontWeight: "700" }}>Regresar</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }

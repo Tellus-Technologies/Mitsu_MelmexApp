@@ -3,6 +3,10 @@
  import { Stack } from 'expo-router';
  import { View } from 'react-native';
  import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+ // Teclado: barra con flechas (campo anterior/siguiente) y "Listo" para bajarlo,
+ // y desplazamiento automático para que el campo quede arriba del teclado.
+ import { KeyboardProvider } from 'react-native-keyboard-controller';
+ import BarraTeclado from '../src/components/teclado/BarraTeclado';
  import * as SplashScreen from 'expo-splash-screen';
 
  import { AuthProvider } from '../src/context/AuthContext';
@@ -42,6 +46,7 @@
      return <AnimatedSplashVideo onFinish={() => setShowAnimatedSplash(false)}/>;
    }
    return <SafeAreaProvider>
+     <KeyboardProvider>
      <OfflineProvider>
        <AuthProvider>
          <SapEmployeeProvider>
@@ -56,6 +61,7 @@
                    <View style={{ flex: 1 }}>
                      <Stack screenOptions={{ headerShown: false }}/>
                      <SideDrawer/>
+                     <BarraTeclado />
                    </View>
                  </SafeAreaView>
                </DrawerProvider>
@@ -65,5 +71,6 @@
          </SapEmployeeProvider>
        </AuthProvider>
      </OfflineProvider>
+     </KeyboardProvider>
    </SafeAreaProvider>;
  }

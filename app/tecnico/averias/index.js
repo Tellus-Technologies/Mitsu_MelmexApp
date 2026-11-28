@@ -11,9 +11,10 @@ import {
   Alert,
   Platform,
   Modal,
-  ScrollView,
   TextInput,
 } from "react-native";
+// ScrollView que sube el campo enfocado arriba del teclado
+import ScrollView from "../../../src/components/teclado/ScrollConTeclado";
 import Header from "../../../src/components/Header";
 import { router } from "expo-router";
 import DateTimePicker from "@react-native-community/datetimepicker";

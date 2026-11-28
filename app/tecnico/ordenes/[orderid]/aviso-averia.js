@@ -4,7 +4,6 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
@@ -12,6 +11,8 @@ import {
   Image,
   Platform,
 } from "react-native";
+// ScrollView que sube el campo enfocado arriba del teclado
+import ScrollView from "../../../../src/components/teclado/ScrollConTeclado";
 import * as ImagePicker from "expo-image-picker";
 import * as Device from "expo-device";
 import * as ImageManipulator from "expo-image-manipulator";
