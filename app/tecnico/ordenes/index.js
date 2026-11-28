@@ -74,6 +74,10 @@ import {
 
 // FMS NUEVO - INICIO
 import { subscribeBootstrapSync } from "../../../src/offline/bootstrapSyncTecnico";
+import PanelOffline from "../../../src/components/offline/PanelOffline";
+import { recordarOrdenSeleccionada } from "../../../src/offline/ordenSeleccionada";
+import { Ionicons } from "@expo/vector-icons";
+import { estadoDeOrden, ESTADO_OFFLINE } from "../../../src/offline/estadoOffline";
 // FMS NUEVO - FIN
 
 import { debugOfflineStorage } from "../../../src/utils/offlineDebug";
@@ -598,6 +602,8 @@ export default function ListaOrdenesTecnico() {
 
   const [allOrdenes, setAllOrdenes] = useState([]);
   const [historicalOrdenes, setHistoricalOrdenes] = useState([]);
+  // Qué órdenes mostradas ya se pueden abrir sin internet (lo llena PanelOffline)
+  const [estadoOffline, setEstadoOffline] = useState(null);
   const [loadingHistorical, setLoadingHistorical] = useState(false);
   const [ordenes, setOrdenes] = useState([]);
 
@@ -1320,6 +1326,7 @@ export default function ListaOrdenesTecnico() {
     let orderId = itemOrOrderId;
 
     if (typeof itemOrOrderId === "object" && itemOrOrderId) {
+      recordarOrdenSeleccionada(itemOrOrderId);
       await saveActiveEquipmentFromItem(itemOrOrderId);
       orderId = itemOrOrderId?.Orderid;
     }
@@ -2258,6 +2265,23 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           </Text>
         </View>
 
+        {(() => {
+          // ¿Se puede abrir sin internet?
+          const eo = estadoDeOrden(estadoOffline, item?.Orderid);
+          if (!eo) return null;
+          const ok = eo === ESTADO_OFFLINE.COMPLETO;
+          const parcial = eo === ESTADO_OFFLINE.PARCIAL;
+          const c = ok ? "#067647" : parcial ? "#B54708" : "#98A2B3";
+          return (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
+              <Ionicons name={ok ? "cloud-done-outline" : parcial ? "cloud-download-outline" : "cloud-offline-outline"} size={15} color={c} />
+              <Text style={{ fontSize: 12, color: c, fontWeight: "600" }}>
+                {ok ? "Disponible sin internet" : parcial ? "Descarga incompleta" : "Requiere internet para abrir"}
+              </Text>
+            </View>
+          );
+        })()}
+
         {showCheckinBtn && (
           <View style={styles.cardBottomRow} pointerEvents="box-none">
             <TouchableOpacity
@@ -2771,6 +2795,15 @@ const patchHistoricalStatus = (orderId, statusCode) => {
       ) : (
         <FlatList
           data={ordenes}
+          ListHeaderComponent={
+            <PanelOffline
+              orderIds={(ordenes || []).map((o) => String(o?.Orderid || ""))}
+              enVentana={selectedRangeIsCached}
+              online={isOnline}
+              onEstado={setEstadoOffline}
+              onDescargar={() => refresh?.()}
+            />
+          }
           keyExtractor={(item, idx) => String(item?.Orderid ?? `row-${idx}`)}
           renderItem={renderItem}
           contentContainerStyle={{ padding: 12, paddingTop: 6 }}

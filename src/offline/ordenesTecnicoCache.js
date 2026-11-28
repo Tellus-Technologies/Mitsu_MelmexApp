@@ -746,6 +746,7 @@ function sanitizeDetailForCache(detail) {
     // ✅ NUEVO
     partners: partnersSlim,
     _prefetch_complete: detail?._prefetch_complete === true,
+    _abiertaFueraVentana: detail?._abiertaFueraVentana === true,
     _prefetch_status:
       detail?._prefetch_status && typeof detail._prefetch_status === "object"
         ? detail._prefetch_status
@@ -832,7 +833,28 @@ export async function pruneDetallesNoUsados(orderIdsKeep = []) {
     const keepSet = new Set(
       orderIdsKeep.map((x) => `${DETAIL_KEY_PREFIX}${String(x).trim()}`),
     );
-    const toDelete = detailKeys.filter((k) => !keepSet.has(k));
+    let toDelete = detailKeys.filter((k) => !keepSet.has(k));
+    // Se conservan (30 días) las órdenes que el técnico abrió fuera de la ventana y siguen
+    // abiertas: probablemente las está trabajando aunque sean de otro periodo.
+    if (toDelete.length) {
+      const limite = Date.now() - 30 * 24 * 3600 * 1000;
+      const pares = await AsyncStorage.multiGet(toDelete);
+      const conservar = new Set(
+        pares
+          .filter(([, v]) => {
+            try {
+              const p = JSON.parse(v || "null");
+              const d = p?.data || {};
+              const est = String(d?.estatus_code || "").padStart(4, "0");
+              return d?._abiertaFueraVentana && Number(p?.updatedAt || 0) > limite && !d?.isFinal && !["0300", "0500", "0600"].includes(est);
+            } catch {
+              return false;
+            }
+          })
+          .map(([k]) => k),
+      );
+      toDelete = toDelete.filter((k) => !conservar.has(k));
+    }
     if (toDelete.length) await AsyncStorage.multiRemove(toDelete);
   } catch {
     // no-op

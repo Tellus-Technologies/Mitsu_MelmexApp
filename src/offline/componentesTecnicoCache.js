@@ -102,6 +102,7 @@ export async function limpiarComponentesHuerfanos() {
 }
 
 let enCurso = null;
+export const precargaComponentesActiva = () => !!enCurso;
 
 /** Precarga los componentes de las órdenes por trabajar (lo fresco no se vuelve a pedir) */
 export function precargarComponentesTecnico({ force = false } = {}) {

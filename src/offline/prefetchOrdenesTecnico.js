@@ -1288,6 +1288,11 @@ async function runPrefetchOrdenesTecnicoDetalles({
 /**
  * Esta es la función pública que importa bootstrapSyncTecnico.js.
  */
+/** ¿Hay una precarga de detalles en curso? (para mostrar el avance en pantalla) */
+export function isPrefetchActive() {
+  return !!activePrefetchPromise;
+}
+
 export function prefetchOrdenesTecnicoDetalles(
   options = {},
 ) {

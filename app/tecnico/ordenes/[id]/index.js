@@ -82,6 +82,7 @@ import {
   componentesFrescos,
 } from "../../../../src/offline/componentesTecnicoCache";
 import { marcarActividad, terminarActividad } from "../../../../src/offline/perfilDispositivo";
+import { ordenRecordada } from "../../../../src/offline/ordenSeleccionada";
 
 /* ====================== Paleta SAP Fiori (Horizon) ====================== */
 const FIORI = {
@@ -1568,8 +1569,20 @@ export default function DetalleOrden() {
   const safeSaveDetailIfWindow = async (orderId, detailObj) => {
     if (!detailObj) return;
     const ok = shouldCacheDetailByOrder(detailObj, new Date());
-    if (!ok) return;
-    await saveOrdenTecnicoDetail(orderId, detailObj);
+    if (ok) {
+      await saveOrdenTecnicoDetail(orderId, detailObj);
+      return;
+    }
+    // Fuera de la ventana: si el técnico la abrió y sigue abierta (no cerrada), se guarda
+    // igual para que la pueda seguir trabajando sin internet (se conserva 30 días).
+    const est = normalizeCode(detailObj?.estatus_code ?? detailObj?.userstatus ?? "");
+    if (detailObj?.isFinal || ["0300", "0500", "0600"].includes(est)) return;
+    if (!Array.isArray(detailObj?.operaciones) || !detailObj.operaciones.length) return;
+    await saveOrdenTecnicoDetail(orderId, {
+      ...detailObj,
+      _abiertaFueraVentana: true,
+      _prefetch_complete: true,
+    });
   };
 
   const resolveEquipmentTypeForCurrentOrder = async (pendingData = null) => {
@@ -1862,6 +1875,11 @@ export default function DetalleOrden() {
 
       if (online && !wasOnlineRef.current) {
         wasOnlineRef.current = true;
+        // Si la orden quedó incompleta por perder la señal, se vuelve a cargar sola
+        if (!ordenRef.current || ordenRef.current?._incompleta) {
+          console.log("[DETALLE ORDEN] Volvió la señal: recargando la orden incompleta");
+          obtenerOrdenRef.current?.();
+        }
         try {
           console.log("📡 Conexión restaurada, procesando cola SAP…");
           await processSapQueue({
@@ -1909,6 +1927,15 @@ export default function DetalleOrden() {
       mounted = false;
     };
   }, [orden?.Orderid, id, user?.correo, user?.email, user?.username]);
+
+  const ordenRef = useRef(null);
+  const obtenerOrdenRef = useRef(null);
+  useEffect(() => {
+    ordenRef.current = orden;
+  }, [orden]);
+  useEffect(() => {
+    obtenerOrdenRef.current = obtenerOrden;
+  });
 
   const obtenerOrden = async () => {
     const orderIdParam = String(id || "").trim();
@@ -2442,7 +2469,24 @@ export default function DetalleOrden() {
         if (emailCached && isValidEmail(emailCached))
           setClienteEmail(emailCached);
       } else {
-        Alert.alert("Error", "No se pudo cargar la orden desde SAP");
+        // Sin detalle guardado: se muestra al menos el encabezado que venía en la lista
+        // (no se "desaparece" la orden) y se recarga sola al volver la señal.
+        const base = sharedOrder || ordenRecordada(orderIdParam2);
+        if (base) {
+          setOrden({
+            ...base,
+            Orderid: base?.Orderid || orderIdParam2,
+            operaciones: Array.isArray(base?.operaciones) ? base.operaciones : [],
+            _incompleta: true,
+          });
+          Alert.alert(
+            "Sin conexión",
+            "Se perdió la señal mientras se cargaba la orden. Se muestra solo el encabezado; " +
+              "las operaciones y demás datos se cargarán solos en cuanto vuelva el internet.",
+          );
+        } else {
+          Alert.alert("Error", "No se pudo cargar la orden desde SAP");
+        }
       }
     } finally {
       setLoading(false);
