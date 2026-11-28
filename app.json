@@ -50,20 +50,39 @@
     },
     "plugins": [
       "expo-router",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "La app no graba audio; este permiso solo lo solicita el reproductor de video del inicio."
+        }
+      ],
       "expo-video",
       "expo-sqlite",
       "expo-asset",
-      "expo-location",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Necesitamos tu ubicación para registrar el check-in en el sitio del equipo y para el monitoreo durante tu jornada.",
+          "locationAlwaysAndWhenInUsePermission": "Necesitamos tu ubicación para registrar el check-in en el sitio del equipo y para el monitoreo durante tu jornada.",
+          "isIosBackgroundLocationEnabled": false,
+          "isAndroidBackgroundLocationEnabled": false
+        }
+      ],
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Necesitamos la cámara para tomar la evidencia fotográfica del check-in y de los reportes."
+          "cameraPermission": "Necesitamos la cámara para tomar la evidencia fotográfica del check-in y de los reportes.",
+          "photosPermission": "Necesitamos acceso a tus fotos para adjuntar evidencia a las órdenes y reportes de mantenimiento."
         }
       ],
       "expo-splash-screen",
       "./plugins/withBtpG5Trust",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Permite usar Face ID para proteger tu sesión en Melmex App."
+        }
+      ],
       "expo-notifications",
       [
         "./plugins/withAsyncStorageSize",
