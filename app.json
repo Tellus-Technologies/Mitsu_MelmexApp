@@ -19,7 +19,7 @@
         "NSLocationWhenInUseUsageDescription": "Necesitamos tu ubicación para monitoreo en tiempo real."
       },
       "bundleIdentifier": "com.melmex.qas",
-      "buildNumber": "9"
+      "buildNumber": "10"
     },
     "android": {
       "adaptiveIcon": {
@@ -27,7 +27,7 @@
         "backgroundColor": "#FFFFFF"
       },
       "edgeToEdgeEnabled": true,
-      "versionCode": 133,
+      "versionCode": 134,
       "config": {
         "googleMaps": {
           "apiKey": "AIzaSyCNzVLTuidfPcwlSWO8113G5H_oy8fqdlU"
