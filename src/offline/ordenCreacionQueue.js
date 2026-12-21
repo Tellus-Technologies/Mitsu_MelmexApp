@@ -7,6 +7,7 @@ import { registrar as registrarBitacora, PASO } from "./bitacora";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState } from "react-native";
 import { useEffect, useState } from "react";
+import { crearLatido } from "./latido";
 
 const KEY = "ordenCreacion:v1";
 // FMS NUEVO - INICIO
@@ -203,6 +204,7 @@ export function procesarCreaciones(opciones) {
     } finally {
       corriendo = null;
       programarVerificacion();
+      latidoCreacion.despertar();
     }
   })();
   return corriendo;
@@ -335,6 +337,18 @@ let auto = false;
 const HEARTBEAT_MS = 30000;
 let proximaPasadaEn = 0;
 export const getProximaPasadaEn = () => proximaPasadaEn;
+const latidoCreacion = crearLatido({
+  nombre: "creacion_ordenes",
+  ms: HEARTBEAT_MS,
+  hayPendientes: async () =>
+    Object.values(await leerCreaciones()).some((i) =>
+      [ESTADO.PENDIENTE, ESTADO.ENVIANDO, ESTADO.CONFIRMANDO].includes(i.estado),
+    ),
+  procesar: () => procesarCreaciones(),
+  alProgramar: (t) => {
+    proximaPasadaEn = t;
+  },
+});
 // FMS NUEVO - FIN
 export function iniciarAutoProceso(opciones) {
   opcionesActuales = opciones;
@@ -346,15 +360,7 @@ export function iniciarAutoProceso(opciones) {
   NetInfo.addEventListener((s) => {
     if (s?.isConnected && s?.isInternetReachable !== false) procesarCreaciones();
   });
-  // FMS NUEVO - INICIO
-  proximaPasadaEn = Date.now() + HEARTBEAT_MS;
-  setInterval(async () => {
-    proximaPasadaEn = Date.now() + HEARTBEAT_MS;
-    const hay = Object.values(await leerCreaciones()).some((i) =>
-      [ESTADO.PENDIENTE, ESTADO.ENVIANDO, ESTADO.CONFIRMANDO].includes(i.estado),
-    );
-    if (hay) procesarCreaciones();
-  }, HEARTBEAT_MS);
-  // FMS NUEVO - FIN
+  // Latido inteligente: sólo late mientras haya pendientes (ver src/offline/latido.js)
+  latidoCreacion.despertar();
   procesarCreaciones();
 }

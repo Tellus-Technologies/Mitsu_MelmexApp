@@ -1,5 +1,6 @@
 // src/offline/db.js
 import * as SQLite from "expo-sqlite";
+import { despertarLatido } from "./latido";
 
 const DB_NAME = "mitsuapp_offline.db";
 let _db = null;
@@ -217,6 +218,7 @@ export async function outboxAdd(job) {
     ]
   );
 
+  despertarLatido("sap");
   return job.id;
 }
 

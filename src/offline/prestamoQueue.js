@@ -18,6 +18,7 @@ import {
   invalidarPrestamos,
   mensajeSap,
 } from "../services/prestamosSupervisor";
+import { crearLatido } from "./latido";
 
 const KEY = "prestamoQueue:v1";
 let usuario = "";
@@ -226,6 +227,7 @@ export function procesarPrestamos() {
     } finally {
       corriendo = null;
       programarVerificacion();
+      latidoPrestamo.despertar();
     }
   })();
   return corriendo;
@@ -349,6 +351,15 @@ async function programarVerificacion() {
   timer = setTimeout(() => procesarPrestamos(), BACKOFF_MS[Math.min(n, BACKOFF_MS.length - 1)]);
 }
 
+// Latido inteligente: sólo late mientras haya préstamos pendientes
+const latidoPrestamo = crearLatido({
+  nombre: "prestamos",
+  ms: HEARTBEAT_MS,
+  hayPendientes: async () =>
+    Object.values(await leerPrestamosCola()).some((i) => ACTIVOS_PRE.includes(i.estado)),
+  procesar: () => procesarPrestamos(),
+});
+
 let auto = false;
 export function iniciarAutoProcesoPrestamo() {
   if (auto) return;
@@ -359,10 +370,7 @@ export function iniciarAutoProcesoPrestamo() {
   NetInfo.addEventListener((st) => {
     if (st?.isConnected && st?.isInternetReachable !== false) procesarPrestamos();
   });
-  setInterval(async () => {
-    const hay = Object.values(await leerPrestamosCola()).some((i) => ACTIVOS_PRE.includes(i.estado));
-    if (hay) procesarPrestamos();
-  }, HEARTBEAT_MS);
+  latidoPrestamo.despertar();
   limpiarHechas();
   procesarPrestamos();
 }

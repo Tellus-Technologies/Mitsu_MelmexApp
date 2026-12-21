@@ -16,6 +16,7 @@ import {
   invalidarEstadoOrden,
   mensajeSap,
 } from "../services/recepcionesSupervisor";
+import { crearLatido } from "./latido";
 
 const KEY = "recepcionQueue:v1";
 let usuario = "";
@@ -223,6 +224,7 @@ export function procesarRecepciones() {
     } finally {
       corriendo = null;
       programarVerificacion();
+      latidoRecepcion.despertar();
     }
   })();
   return corriendo;
@@ -342,6 +344,14 @@ async function programarVerificacion() {
   timer = setTimeout(() => procesarRecepciones(), BACKOFF_MS[Math.min(n, BACKOFF_MS.length - 1)]);
 }
 
+const latidoRecepcion = crearLatido({
+  nombre: "recepciones",
+  ms: HEARTBEAT_MS,
+  hayPendientes: async () =>
+    Object.values(await leerRecepciones()).some((i) => ACTIVOS.includes(i.estado)),
+  procesar: () => procesarRecepciones(),
+});
+
 /* ---------- disparadores automáticos ---------- */
 let auto = false;
 export function iniciarAutoProcesoRecepcion() {
@@ -353,11 +363,8 @@ export function iniciarAutoProcesoRecepcion() {
   NetInfo.addEventListener((st) => {
     if (st?.isConnected && st?.isInternetReachable !== false) procesarRecepciones();
   });
-  // Latido: mientras haya algo pendiente se reintenta solo
-  setInterval(async () => {
-    const hay = Object.values(await leerRecepciones()).some((i) => ACTIVOS.includes(i.estado));
-    if (hay) procesarRecepciones();
-  }, HEARTBEAT_MS);
+  // Latido inteligente: sólo late mientras haya recepciones pendientes
+  latidoRecepcion.despertar();
   limpiarRecibidas();
   procesarRecepciones();
 }

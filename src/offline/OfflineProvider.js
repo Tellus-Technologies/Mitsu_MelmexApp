@@ -20,7 +20,9 @@ import * as Application from "expo-application";
 import { Platform } from "react-native";
 import { subscribeOnline } from "./net";
 import { runOutboxSync } from "./syncEngine";
-import { processSapQueue } from "./sapQueue";
+import { processSapQueue, getSapQueue } from "./sapQueue";
+import { outboxResumen } from "./db";
+import { crearLatido, despertarLatido } from "./latido";
 import api from "../services/api";
 
 const OfflineContext = createContext(null);
@@ -132,25 +134,36 @@ export function OfflineProvider({ children, ensureValidToken }) {
     } finally {
       syncLockRef.current = false;
       setSyncing(false);
+      despertarLatido("sap");
     }
   }, [dbReady, ensureValidToken]);
 
-  // Reintento periódico y al volver a la app: si SAP estaba caído o la señal
-  // era débil, lo pendiente no se queda esperando a que cambie la red.
+  // Latido inteligente de la cola de SAP y el outbox: reintenta cada 2 min SÓLO
+  // mientras haya envíos pendientes; se apaga solo cuando todo pasó. Al volver
+  // a la app también se revisa (si SAP estaba caído o la señal era débil).
   useEffect(() => {
     if (!dbReady) return undefined;
 
-    const intentar = () => {
-      syncAll().catch(() => {});
-    };
+    const latido = crearLatido({
+      nombre: "sap",
+      ms: 2 * 60 * 1000,
+      hayPendientes: async () => {
+        const cola = await getSapQueue().catch(() => []);
+        const pendientesSap = (cola || []).some((i) => i && i.syncState !== "blocked");
+        if (pendientesSap) return true;
+        const otros = await outboxResumen().catch(() => []);
+        return (otros || []).some((r) => r.status !== "error" || Number(r.attempts || 0) < 20);
+      },
+      procesar: () => syncAll(),
+    });
+    latido.despertar();
 
-    const timer = setInterval(intentar, 2 * 60 * 1000);
     const sub = AppState.addEventListener("change", (estado) => {
-      if (estado === "active") intentar();
+      if (estado === "active") syncAll().catch(() => {});
     });
 
     return () => {
-      clearInterval(timer);
+      latido.apagar();
       sub?.remove?.();
     };
   }, [dbReady, syncAll]);

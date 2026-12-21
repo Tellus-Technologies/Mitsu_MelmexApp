@@ -4,6 +4,7 @@ import { resolverUriLocal } from "./archivosLocales";
 import NetInfo from "@react-native-community/netinfo";
 import * as FileSystem from "expo-file-system/legacy";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
+import { despertarLatido } from "./latido";
 
 // Nombre legible de la acción para la bitácora
 function accionBitacora(item) {
@@ -2200,6 +2201,7 @@ export async function clearSapQueue() {
 export async function upsertSapQueueItem(args = {}) {
   try {
     const item = await upsertSapQueueItemInterno(args);
+    despertarLatido("sap");
     registrarBitacora({
       accion: accionBitacora(item || args),
       paso: PASO.ENCOLADO,
