@@ -110,6 +110,7 @@ function mapOrdenToUi(o) {
     orderid: String(o?.Orderid ?? ""),
     equipment: String(o?.Equipment ?? ""),
     nombre_orden: String(o?.ShortText ?? ""),
+    order_type: String(o?.OrderType ?? o?.Ordertype ?? o?.Auart ?? ""),
     startdate: sapDateToMs(o?.StartDate),
     finishdate: sapDateToMs(o?.FinishDate),
     userstatus: String(o?.Userstatus ?? ""),

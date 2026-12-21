@@ -19,7 +19,8 @@ import { useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
-import { fetchOperacionesSupervisor } from "../../../../src/services/operacionesSupervisor";
+import { enviarOEncolar, MSG_EN_COLA } from "../../../../src/offline/enviarOEncolar";
+import { fetchOperacionesSupervisor, fetchOrdenDetalleSupervisor } from "../../../../src/services/operacionesSupervisor";
 import * as ImageManipulator from "expo-image-manipulator";
 
 const COLORS = {
@@ -411,10 +412,11 @@ export default function EvidenciaOrden() {
           setOperaciones(Array.isArray(ops) ? ops : []);
 
           try {
-            const resOrden = await api.get(`/api/ordenes/sap/${orderIdLimpio}`);
+            // Caché primero: sin señal también trae el estatus actual de la orden
+            const det = await fetchOrdenDetalleSupervisor(orderIdLimpio);
 
             if (mounted) {
-              setOrdenDetalle(resOrden?.data || null);
+              setOrdenDetalle(det || null);
             }
           } catch (e) {
             console.log(
@@ -793,7 +795,8 @@ export default function EvidenciaOrden() {
     });
   };
 
-  const enviarFinalizacion0300ConEvidencias = async (attachments) => {
+  // soloCola: si la notificación quedó en cola, el cierre no debe adelantarse
+  const enviarFinalizacion0300ConEvidencias = async (attachments, { soloCola = false } = {}) => {
     const currentStatusCode = getCurrentOrderStatusFor0300(ordenDetalle);
 
     if (currentStatusCode === "0600") {
@@ -801,12 +804,6 @@ export default function EvidenciaOrden() {
         "La orden está marcada como Carta No Mantto. No se puede finalizar como 0300.",
       );
     }
-
-    console.log("========================================");
-    console.log("[DEBUG] ORDEN DETALLE COMPLETO:");
-    console.log(JSON.stringify(ordenDetalle, null, 2));
-    console.log("[DEBUG] STATUS DETECTADO:", currentStatusCode);
-    console.log("========================================");
 
     const payloadBase = buildPayloadFinalizacion0300({
       orderId: orderIdLimpio,
@@ -823,20 +820,16 @@ export default function EvidenciaOrden() {
       payloadFinalizacionConEvidencias,
     );
 
-    const responseFinalizacion = await api.post(
-      "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderSet",
-      payloadFinalizacionConEvidencias,
-      { timeout: 300000 },
-    );
-
-    console.log(
-      "[EVIDENCIA] RESPONSE FINALIZACION 0300 + ATTACHMENTS:",
-      responseFinalizacion?.data,
-    );
-
-    await validarErroresSapEnRespuesta(responseFinalizacion);
-
-    return true;
+    // Con señal se manda; si se cae, queda en la cola del teléfono con sus archivos
+    return enviarOEncolar({
+      type: "PENDIENTE_FIRMA_0300",
+      orderId: orderIdLimpio,
+      endpoint: "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderSet",
+      payload: payloadFinalizacionConEvidencias,
+      dedupeKey: `SUP_EVIDENCIA_0300:${orderIdLimpio}`,
+      descripcion: "Evidencia y cierre 0300 (supervisor)",
+      soloCola,
+    });
   };
 
   const enviarEvidencia = async () => {
@@ -897,6 +890,8 @@ export default function EvidenciaOrden() {
       }
     }
 
+    let confirmacionEnCola = false;
+
     try {
       setGuardando(true);
 
@@ -931,25 +926,31 @@ export default function EvidenciaOrden() {
         console.log(JSON.stringify(payloadConfirmaciones, null, 2));
         console.log("========================================");
 
-        const responseConfirm = await api.post(
-          "/api/odata/ZCS_CREATE_CONFIRMATION_SRV/ConfirmationHeaderSet",
-          payloadConfirmaciones,
-          { timeout: 300000 },
-        );
-
-        await validarErroresSapEnRespuesta(responseConfirm);
-
-        console.log(
-          "[EVIDENCIA] RESPONSE CONFIRMATIONS:",
-          responseConfirm?.data,
-        );
+        const rConf = await enviarOEncolar({
+          type: "CONFIRMATIONS",
+          orderId: orderIdLimpio,
+          endpoint: "/api/odata/ZCS_CREATE_CONFIRMATION_SRV/ConfirmationHeaderSet",
+          payload: payloadConfirmaciones,
+          dedupeKey: `CONFIRMATIONS:${orderIdLimpio}:SUP`,
+          descripcion: "Notificación de operaciones (supervisor)",
+        });
+        confirmacionEnCola = rConf.encolado;
       } else {
         console.log(
           "[EVIDENCIA] Orden 0400 detectada: NO se mandan tiempos ni confirmaciones. Solo archivo de finalización.",
         );
       }
 
-      await enviarFinalizacion0300ConEvidencias(attachments);
+      const rFin = await enviarFinalizacion0300ConEvidencias(attachments, {
+        soloCola: confirmacionEnCola,
+      });
+
+      if (confirmacionEnCola || rFin.encolado) {
+        Alert.alert("Guardado en el teléfono", MSG_EN_COLA, [
+          { text: "OK", onPress: () => router.replace("/supervisor/ordenes") },
+        ]);
+        return;
+      }
 
       Alert.alert(
         "Éxito",

@@ -18,6 +18,7 @@ import { useAuth } from "../../../src/context/AuthContext";
 import {
   fetchDatosNoMantenimiento,
   guardarCartaNoMantenimiento,
+  enviarCartaNoMantenimiento,
 } from "../../../src/services/noMantenimiento";
 
 import {
@@ -191,46 +192,24 @@ export default function CartaNoMantenimientoForm() {
     try {
       setSaving(true);
 
-      const okToken = await ensureValidToken?.();
+      // Con señal se manda; si no hay o se cae a medio envío, queda en el teléfono
+      // y se reintenta solo hasta que SAP confirme el 0600. No se pierde.
+      const r = await enviarCartaNoMantenimiento(payload);
 
-      if (okToken === false) {
-        throw new Error("Token inválido");
-      }
+      // El teléfono ya la muestra como Carta No Mantto, aunque siga en cola
+      await patchLocalStatus0600(orderId);
 
-      /**
-       * IMPORTANTE:
-       * Ya NO hacemos POST directo a /api/odata desde aquí.
-       * El backend /api/carta-no-mantenimiento debe ser quien mande el 0600 a SAP.
-       */
-      const result = await guardarCartaNoMantenimiento(payload);
-
-      const sapOk = result?.sap?.ok !== false;
-
-      if (sapOk) {
-        await patchLocalStatus0600(orderId);
-
+      if (r.encolado) {
+        Alert.alert(
+          "Carta guardada en el teléfono",
+          `La carta de la orden #${orderId} quedó guardada y se enviará a SAP automáticamente en cuanto haya señal estable (Diagnóstico › Envíos a SAP).`,
+          [{ text: "OK", onPress: () => router.replace("/tecnico/ordenes") }],
+        );
+      } else {
         Alert.alert(
           "Listo",
           `La orden #${orderId} fue marcada como NO MANTENIMIENTO`,
-          [
-            {
-              text: "OK",
-              onPress: () => router.replace("/tecnico/ordenes"),
-            },
-          ],
-        );
-      } else {
-        console.log("[CARTA NO MANTTO] SAP respondió error:", result?.sap);
-
-        Alert.alert(
-          "Guardado con observación",
-          `La carta se guardó, pero SAP no confirmó el cambio a 0600 para la orden #${orderId}. Revisa logs o intenta más tarde.`,
-          [
-            {
-              text: "OK",
-              onPress: () => router.replace("/tecnico/ordenes"),
-            },
-          ],
+          [{ text: "OK", onPress: () => router.replace("/tecnico/ordenes") }],
         );
       }
     } catch (e) {
@@ -239,7 +218,11 @@ export default function CartaNoMantenimientoForm() {
         e?.response?.data || e?.message || e,
       );
 
-      Alert.alert("Error", "No se pudo guardar la carta de no mantenimiento.");
+      // Aquí sólo llega un rechazo real (SAP/backend contestó con error)
+      Alert.alert(
+        "No se pudo guardar",
+        e?.response?.data?.message || e?.message || "No se pudo guardar la carta de no mantenimiento.",
+      );
     } finally {
       setSaving(false);
     }

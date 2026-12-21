@@ -26,7 +26,8 @@ const REGLAS = {
 };
 
 // kv_cache: llaves que son colas/estatus, no caché → nunca se borran
-const KV_NO_BORRAR = ["reprog:outbox:", "reprog:statusMap:"];
+// Nunca se borran: colas y borradores de formularios/cartas (lo que el usuario capturó)
+const KV_NO_BORRAR = ["reprog:outbox:", "reprog:statusMap:", "borrador:"];
 
 const P_LISTA = "@mitsu:averias:list:";
 const P_DETALLE = "@mitsu:averias:detail:";

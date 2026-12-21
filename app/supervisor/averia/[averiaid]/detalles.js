@@ -1,5 +1,8 @@
 // app/supervisor/averia/[averiaid]/detalles.js
 import React, { useEffect, useMemo, useState } from "react";
+import { outboxAdd, outboxRemovePendingByKey } from "../../../../src/offline/db";
+import { isOnline } from "../../../../src/offline/net";
+import { registrar as registrarBitacora, PASO } from "../../../../src/offline/bitacora";
 import {
   View,
   Text,
@@ -27,6 +30,7 @@ import {
   loadCatalogCache,
   saveCatalogCache,
 } from "../../../../src/offline/averiasCache";
+import { erroresReturnSap, mensajeErrorSap } from "../../../../src/offline/enviarOEncolar";
 
 const COLORS = {
   pageBg: "#F4F6F9",
@@ -176,6 +180,11 @@ export default function DetallesAveriaSupervisor() {
       const cached = await loadCatalogCache({ catalogo: "P" });
       if (cached?.items?.length) setCausas(cached.items);
 
+      // Precargado y vigente (24 h) o sin internet: se usa el guardado, sin ir a SAP
+      const fresco = cached?.items?.length && Date.now() - Number(cached?.savedAt || 0) < 24 * 3600 * 1000;
+      if (fresco) return;
+      if (!(await isOnline()) && cached?.items?.length) return;
+
       try {
         const { data } = await api.get("/api/aviso-averia/catalogos/circunstancia", { params: { catalogo: "P" } });
         if (Array.isArray(data) && data.length) {
@@ -206,9 +215,8 @@ export default function DetallesAveriaSupervisor() {
       const cached = await loadCatalogCache({ catalogo: "P" });
       if (cached?.items?.length) {
         setCausas(cached.items);
-        Alert.alert("Sin conexión", "Mostrando catálogo guardado (offline).");
       } else {
-        Alert.alert("Error", "No se pudo cargar el catálogo de causas.");
+        Alert.alert("Sin conexión", "El catálogo de causas aún no se ha descargado. Conéctate a internet una vez para guardarlo.");
       }
     } finally {
       setLoadingCausas(false);
@@ -241,9 +249,42 @@ export default function DetallesAveriaSupervisor() {
         Return: [],
       };
 
-      await api.post("/api/odata/ZCS_CHANGE_AVISO_SRV/NotificationHeaderSet", payload, {
-        params: { "sap-client": "400", "sap-language": "ES" },
-      });
+      const params = { "sap-client": "400", "sap-language": "ES" };
+      const llave = `CAUSA_AVISO:${notifNoToUse}`;
+      let enCola = false;
+
+      if (await isOnline()) {
+        try {
+          const resp = await api.post("/api/odata/ZCS_CHANGE_AVISO_SRV/NotificationHeaderSet", payload, { params });
+          // SAP puede contestar 200 con el error dentro de Return: eso NO es éxito
+          const erroresSap = erroresReturnSap(resp?.data);
+          if (erroresSap.length) {
+            const eSap = new Error(erroresSap.join("\n"));
+            eSap.response = { status: 200, data: { message: erroresSap.join("\n") } };
+            throw eSap;
+          }
+          registrarBitacora({ accion: "CAUSA_AVISO", paso: PASO.SAP_OK, orden: notifNoToUse, mensaje: `${selectedCausa.GrupoCodigo}/${selectedCausa.Codigo}` });
+        } catch (eRed) {
+          // Sin respuesta (señal débil): a la cola. Error de SAP: se avisa.
+          if (eRed?.response) throw eRed;
+          enCola = true;
+        }
+      } else {
+        enCola = true;
+      }
+
+      if (enCola) {
+        // Sin internet: se guarda en la cola del teléfono y se envía sola al volver la señal.
+        // Si ya había una causa pendiente para este aviso, se reemplaza por la nueva.
+        await outboxRemovePendingByKey(llave);
+        await outboxAdd({
+          id: `causa_${notifNoToUse}_${Date.now()}`,
+          type: "CAUSA_AVISO",
+          request: { method: "POST", url: "/api/odata/ZCS_CHANGE_AVISO_SRV/NotificationHeaderSet", body: payload, params, validarReturn: true, orden: notifNoToUse },
+          dedupeKey: llave,
+        });
+        registrarBitacora({ accion: "CAUSA_AVISO", paso: PASO.ENCOLADO, orden: notifNoToUse, mensaje: `${selectedCausa.GrupoCodigo}/${selectedCausa.Codigo}` });
+      }
 
       const nextHeader = {
         ...(header || {}),
@@ -255,9 +296,15 @@ export default function DetallesAveriaSupervisor() {
       await saveAveriaDetailCache({ averiaid, header: nextHeader, items: itemsList, textos: textosList });
 
       setModalCausa(false);
-      Alert.alert("Listo", `Causa asignada: ${selectedCausa.Descripcion || selectedCausa.Codigo}`);
+      Alert.alert(
+        enCola ? "Guardada sin internet" : "Listo",
+        enCola
+          ? `Causa "${selectedCausa.Descripcion || selectedCausa.Codigo}" guardada en el teléfono. Se enviará a SAP en cuanto haya señal.`
+          : `Causa asignada: ${selectedCausa.Descripcion || selectedCausa.Codigo}`,
+      );
     } catch (e) {
-      Alert.alert("Error", "No se pudo asignar la causa.");
+      // Aquí sólo llega un rechazo de SAP (la falta de señal ya se fue a la cola)
+      Alert.alert("SAP no aceptó la causa", mensajeErrorSap(e, "No se pudo asignar la causa."));
     } finally {
       setSavingCausa(false);
     }
@@ -376,18 +423,16 @@ export default function DetallesAveriaSupervisor() {
     }
 
     // 4. Extraer Piezas afectadas
-    textosList.forEach((t) => {
-      const line = String(t?.TextLine || "").trim();
-      if (line.includes("Pieza:")) {
-        const partes = line.split("Pieza:");
-        if (partes.length > 1) {
-          partes.slice(1).forEach((fragmento) => {
-            let nombrePieza = fragmento.split(/Falla:|Causa:|---/)[0].trim();
-            if (nombrePieza && !piezasList.includes(nombrePieza)) {
-              piezasList.push(nombrePieza);
-            }
-          });
-        }
+    // Se busca sobre el texto unificado: SAP corta cada renglón a ~72 caracteres y el
+    // nombre de la pieza puede quedar partido en dos renglones ("Válvula de" / "control").
+    const partesPieza = textoCompleto.split(/Pieza:/i).slice(1);
+    partesPieza.forEach((fragmento) => {
+      const nombrePieza = fragmento
+        .split(/Falla:|Causa:|Posici[oó]n\s*\d|---/i)[0]
+        .replace(/\s+/g, " ")
+        .trim();
+      if (nombrePieza && !piezasList.includes(nombrePieza)) {
+        piezasList.push(nombrePieza);
       }
     });
 

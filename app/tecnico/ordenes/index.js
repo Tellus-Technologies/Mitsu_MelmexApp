@@ -75,12 +75,15 @@ import {
 // FMS NUEVO - INICIO
 import { subscribeBootstrapSync } from "../../../src/offline/bootstrapSyncTecnico";
 import PanelOffline from "../../../src/components/offline/PanelOffline";
+import { ChipTipoOrden, FiltroTipoOrden, pasaFiltroTipo } from "../../../src/components/ordenes/TipoOrden";
+import { claseDeOrden } from "../../../src/utils/tipoOrden";
 import { recordarOrdenSeleccionada } from "../../../src/offline/ordenSeleccionada";
 import { Ionicons } from "@expo/vector-icons";
 import { estadoDeOrden, ESTADO_OFFLINE } from "../../../src/offline/estadoOffline";
 // FMS NUEVO - FIN
 
 import { debugOfflineStorage } from "../../../src/utils/offlineDebug";
+import { getEnviosPorOrden } from "../../../src/offline/sapQueue";
 
 // ============================
 // Guarda EQUIPO activo para geolocalización
@@ -604,6 +607,30 @@ export default function ListaOrdenesTecnico() {
   const [historicalOrdenes, setHistoricalOrdenes] = useState([]);
   // Qué órdenes mostradas ya se pueden abrir sin internet (lo llena PanelOffline)
   const [estadoOffline, setEstadoOffline] = useState(null);
+  // Filtro rápido por tipo de trabajo: todas / preventivo / reparación
+  const [tipoFiltro, setTipoFiltro] = useState("todas");
+  // Envíos a SAP pendientes / con error por orden (cola SAP)
+  const [enviosSap, setEnviosSap] = useState({});
+  useFocusEffect(
+    useCallback(() => {
+      let vivo = true;
+      const leer = async () => {
+        try {
+          const r = await getEnviosPorOrden();
+          if (vivo) setEnviosSap(r || {});
+        } catch {}
+      };
+      leer();
+      const t = setInterval(leer, 8000);
+      return () => {
+        vivo = false;
+        clearInterval(t);
+      };
+    }, []),
+  );
+
+  // Panel de filtros (búsqueda, periodo, recargar…) colapsado para dejar espacio a las órdenes
+  const [filtrosAbiertos, setFiltrosAbiertos] = useState(false);
   const [loadingHistorical, setLoadingHistorical] = useState(false);
   const [ordenes, setOrdenes] = useState([]);
 
@@ -2208,7 +2235,7 @@ const patchHistoricalStatus = (orderId, statusCode) => {
     const tbmYaProceso = stBase.code === "0200";
     const ordenYaAvanzo = ["0400", "0300", "0600"].includes(stBase.code);
 
-    const st =
+    let st =
       isPendingOffline && !tbmYaProceso && !ordenYaAvanzo
         ? {
             ...stBase,
@@ -2221,6 +2248,22 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           }
         : stBase;
 
+    // Estado real del envío a SAP: una orden "finalizada" en el teléfono
+    // no está finalizada en SAP hasta que la cola termina sin errores.
+    const envio = enviosSap[String(item?.Orderid || "").replace(/^0+/, "")];
+    if (envio) {
+      const conError = envio.estado === "error";
+      st = {
+        ...st, // copia: no tocar el objeto compartido del catálogo de estatus
+        color: conError ? "#D92D20" : "#B54708",
+        label: conError
+          ? "ERROR AL ENVIAR"
+          : st.type === "final"
+            ? "ENVIANDO A SAP"
+            : st.label,
+      };
+    }
+
     const showCheckinBtn = st.type === "start" && st.allowCheckin;
 
     return (
@@ -2229,15 +2272,17 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           styles.card,
           { borderLeftColor: st.color },
           st.type === "no_mantto" && styles.cardNoMant,
-          st.type === "final" && styles.cardFinished,
+          st.type === "final" && !envio && styles.cardFinished,
         ]}
         onPress={() => irADetalles(item)}
       >
         <View style={styles.cardTopRow}>
-          <Text style={styles.cardTitle} numberOfLines={1}>
-            #{orderIdDisplay}{" "}
-            <Text style={styles.cardSubtitle}>• {item.order_type}</Text>
-          </Text>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.cardTitle} numberOfLines={1}>
+              #{orderIdDisplay}
+            </Text>
+            <ChipTipoOrden clase={claseDeOrden(item)} />
+          </View>
 
           <View style={[styles.badge, { backgroundColor: `${st.color}1A` }]}>
             <View style={[styles.statusDot, { backgroundColor: st.color }]} />
@@ -2264,6 +2309,53 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             {coberturaLabel || "Sin cobertura"}
           </Text>
         </View>
+
+        {envio ? (
+          <Pressable
+            onPress={(e) => {
+              e?.stopPropagation?.();
+              router.push("/diagnostico");
+            }}
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 8,
+              marginTop: 10,
+              padding: 10,
+              borderRadius: 10,
+              backgroundColor: envio.estado === "error" ? "#FEF3F2" : "#FFFAEB",
+              borderWidth: 1,
+              borderColor: envio.estado === "error" ? "#FECDCA" : "#FEDF89",
+            }}
+          >
+            <Ionicons
+              name={envio.estado === "error" ? "alert-circle" : "cloud-upload-outline"}
+              size={18}
+              color={envio.estado === "error" ? "#D92D20" : "#B54708"}
+            />
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: "800",
+                  color: envio.estado === "error" ? "#B42318" : "#B54708",
+                }}
+              >
+                {envio.estado === "error"
+                  ? "SAP no ha aceptado esta orden"
+                  : "Enviando a SAP…"}
+              </Text>
+              <Text style={{ fontSize: 12, color: "#475467", marginTop: 2 }} numberOfLines={3}>
+                {envio.estado === "error"
+                  ? `${envio.mensaje || "Error al enviar."} Se reintenta solo; avisa a tu supervisor si no se resuelve.`
+                  : "Notificación, consumos y PDF en camino. No cierres sesión ni borres la app."}
+              </Text>
+              <Text style={{ fontSize: 11.5, color: "#0A6ED1", fontWeight: "700", marginTop: 4 }}>
+                Ver detalle ›
+              </Text>
+            </View>
+          </Pressable>
+        ) : null}
 
         {(() => {
           // ¿Se puede abrir sin internet?
@@ -2373,6 +2465,48 @@ const patchHistoricalStatus = (orderId, statusCode) => {
       <Header title="Órdenes asignadas" />
 
       <View style={styles.filtersWrap}>
+        {/* Resumen siempre visible: toca para mostrar u ocultar los filtros */}
+        <Pressable
+          onPress={() => setFiltrosAbiertos((v) => !v)}
+          style={[styles.rangeSummary, { marginTop: 0 }]}
+        >
+          <View style={styles.rangeSummaryMain}>
+            <Text style={styles.rangeSummaryLabel}>
+              {filtrosAbiertos ? "Periodo seleccionado" : "Periodo · toca para filtrar"}
+            </Text>
+            <Text style={styles.activeRangeText} numberOfLines={1}>
+              {activeRangeText}
+              {!filtrosAbiertos && query ? `  ·  “${query}”` : ""}
+            </Text>
+            {!filtrosAbiertos && checkinQueue.length > 0 && (
+              <Text style={{ fontSize: 12, fontWeight: "700", color: "#B54708", marginTop: 2 }}>
+                {checkinQueue.length} pendiente(s) por sincronizar
+              </Text>
+            )}
+          </View>
+
+          <View style={{ alignItems: "flex-end", gap: 4 }}>
+            <View style={styles.connectionStatus}>
+              <View
+                style={[
+                  styles.connectionDot,
+                  { backgroundColor: isOnline ? "#16A34A" : "#DC2626" },
+                ]}
+              />
+              <Text style={styles.connectionText}>
+                {isOnline ? "Online" : "Offline"}
+              </Text>
+            </View>
+            <Ionicons
+              name={filtrosAbiertos ? "chevron-up" : "options-outline"}
+              size={18}
+              color={FIORI.textMuted}
+            />
+          </View>
+        </Pressable>
+
+        {filtrosAbiertos && (
+        <>
         <View style={styles.searchRow}>
           <TextInput
             style={styles.searchInput}
@@ -2449,25 +2583,6 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           </TouchableOpacity>
         </View>
 
-        <View style={styles.rangeSummary}>
-          <View style={styles.rangeSummaryMain}>
-            <Text style={styles.rangeSummaryLabel}>Periodo seleccionado</Text>
-            <Text style={styles.activeRangeText}>{activeRangeText}</Text>
-          </View>
-
-          <View style={styles.connectionStatus}>
-            <View
-              style={[
-                styles.connectionDot,
-                { backgroundColor: isOnline ? "#16A34A" : "#DC2626" },
-              ]}
-            />
-            <Text style={styles.connectionText}>
-              {isOnline ? "Online" : "Offline"}
-            </Text>
-          </View>
-        </View>
-
         <View style={styles.filterActionsRow}>
           <TouchableOpacity
             style={styles.clearBtn}
@@ -2530,6 +2645,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           )}
           {/* FMS NUEVO - FIN */}
         </View>
+        </>
+        )}
 
         {showDayPicker && (
           <DateTimePicker
@@ -2794,15 +2911,26 @@ const patchHistoricalStatus = (orderId, statusCode) => {
         />
       ) : (
         <FlatList
-          data={ordenes}
+          data={(ordenes || []).filter((o) => pasaFiltroTipo(claseDeOrden(o), tipoFiltro))}
           ListHeaderComponent={
-            <PanelOffline
-              orderIds={(ordenes || []).map((o) => String(o?.Orderid || ""))}
-              enVentana={selectedRangeIsCached}
-              online={isOnline}
-              onEstado={setEstadoOffline}
-              onDescargar={() => refresh?.()}
-            />
+            <>
+              <PanelOffline
+                orderIds={(ordenes || []).map((o) => String(o?.Orderid || ""))}
+                enVentana={selectedRangeIsCached}
+                online={isOnline}
+                compacto={dateMode !== "day"}
+                onEstado={setEstadoOffline}
+                onDescargar={() => refresh?.()}
+              />
+              {(ordenes || []).length > 0 && (
+                <FiltroTipoOrden
+                  ordenes={ordenes || []}
+                  getClase={claseDeOrden}
+                  value={tipoFiltro}
+                  onChange={setTipoFiltro}
+                />
+              )}
+            </>
           }
           keyExtractor={(item, idx) => String(item?.Orderid ?? `row-${idx}`)}
           renderItem={renderItem}

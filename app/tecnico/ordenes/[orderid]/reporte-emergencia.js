@@ -33,6 +33,7 @@ import * as Sharing from "expo-sharing";
 import Header from "../../../../src/components/Header";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildReporteEmergenciaHtml } from "../../../../src/services/templates/reporte_emergencia/buildReporteEmergenciaHtml";
+import { useAutoguardadoAsyncStorage } from "../../../../src/hooks/useBorradorFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -278,6 +279,7 @@ export default function ReporteEmergenciaForm() {
   const tecnicoPrincipal = getUserName(user);
   const safeOrderId = safeStr(orderid || "SIN_ORDEN");
 
+  const [draftListo, setDraftListo] = useState(false);
   const draftKey = useMemo(
     () => `reporte_emergencia:${safeOrderId || "local"}`,
     [safeOrderId]
@@ -472,8 +474,11 @@ export default function ReporteEmergenciaForm() {
   }, [draftKey, tecnicoPrincipal]);
 
   useEffect(() => {
-    loadDraft();
+    Promise.resolve(loadDraft()).finally(() => setDraftListo(true));
   }, [loadDraft]);
+
+  // Autoguardado: además del botón, cada cambio se guarda solo en el teléfono
+  useAutoguardadoAsyncStorage(draftKey, buildPayload(), draftListo);
 
   const saveDraft = useCallback(async () => {
     try {

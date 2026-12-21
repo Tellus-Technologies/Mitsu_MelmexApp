@@ -28,6 +28,7 @@ import * as Sharing from "expo-sharing";
 import Header from "../../../../src/components/Header";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildRequisicionMaterialesHtml } from "../../../../src/services/templates/requisicion_materiales/buildRequisicionMaterialesHtml";
+import { useBorradorFormulario } from "../../../../src/hooks/useBorradorFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -393,6 +394,15 @@ export default function RequisicionMaterialesForm() {
   const currentOrder = useMemo(() => safe(orderid), [orderid]);
 
   const [form, setForm] = useState(() => createDefaultForm(tecnicoNombre));
+
+  // Borrador automático: lo capturado se guarda en el teléfono y se recupera
+  // al volver a abrir esta orden (aunque se cierre la app o se vaya la señal).
+  const borrador = useBorradorFormulario({
+    tipo: "requisicion_materiales",
+    orderId: orderid,
+    valores: form,
+    aplicar: (v) => setForm((s) => ({ ...s, ...v })),
+  });
   const [activeStep, setActiveStep] = useState(0);
   const [dateTarget, setDateTarget] = useState(null);
 

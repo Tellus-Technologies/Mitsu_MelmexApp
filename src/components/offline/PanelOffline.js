@@ -11,8 +11,12 @@ import { buildOfflineWindow } from "../../offline/ordenesTecnicoCache";
 
 const fmt = (d) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
 
-export default function PanelOffline({ orderIds = [], enVentana = true, online = true, onDescargar, onEstado }) {
+export default function PanelOffline({ orderIds = [], enVentana = true, online = true, compacto = false, onDescargar, onEstado }) {
   const [estado, setEstado] = useState(null);
+  // null = automático (colapsado si ya está todo listo o si el periodo es Semana/Mes);
+  // true/false = lo que eligió el usuario tocando el panel
+  const [abierto, setAbierto] = useState(null);
+  useEffect(() => setAbierto(null), [compacto]);
   const [activa, setActiva] = useState(precargaEnCurso());
   const idsKey = orderIds.join("|");
   const vivo = useRef(true);
@@ -53,9 +57,29 @@ export default function PanelOffline({ orderIds = [], enVentana = true, online =
   const color = todo ? "#067647" : activa ? "#0A6ED1" : online ? "#B54708" : "#B42318";
   const fondo = todo ? "#ECFDF3" : activa ? "#EAF3FC" : online ? "#FFFAEB" : "#FEF3F2";
 
+  const icono = todo ? "cloud-done-outline" : activa ? "cloud-download-outline" : "alert-circle-outline";
+  const expandido = abierto ?? !(todo || compacto);
+
+  // Versión colapsada: una sola línea para dejar espacio a las órdenes
+  if (!expandido) {
+    return (
+      <TouchableOpacity
+        activeOpacity={0.8}
+        onPress={() => setAbierto(true)}
+        style={[s.mini, { backgroundColor: fondo, borderColor: color }]}
+      >
+        <Ionicons name={icono} size={16} color={color} />
+        <Text style={[s.miniTxt, { color }]} numberOfLines={1}>
+          {todo ? "Listo sin internet" : activa ? `Descargando… ${listas} de ${estado.total}` : `Sin internet: ${listas} de ${estado.total}`}
+        </Text>
+        <Ionicons name="chevron-down" size={16} color={color} />
+      </TouchableOpacity>
+    );
+  }
+
   return (
     <View style={[s.box, { backgroundColor: fondo, borderColor: color }]}>
-      <Ionicons name={todo ? "cloud-done-outline" : activa ? "cloud-download-outline" : "alert-circle-outline"} size={20} color={color} />
+      <Ionicons name={icono} size={20} color={color} />
       <View style={{ flex: 1 }}>
         <Text style={[s.titulo, { color }]}>
           {todo
@@ -79,6 +103,9 @@ export default function PanelOffline({ orderIds = [], enVentana = true, online =
           <Text style={[s.btnTxt, { color }]}>Descargar</Text>
         </TouchableOpacity>
       ) : null}
+      <TouchableOpacity onPress={() => setAbierto(false)} hitSlop={10} style={{ alignSelf: "flex-start" }}>
+        <Ionicons name="chevron-up" size={18} color={color} />
+      </TouchableOpacity>
     </View>
   );
 }
@@ -93,4 +120,6 @@ const s = StyleSheet.create({
   relleno: { height: 6, borderRadius: 3 },
   btn: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, alignSelf: "center" },
   btnTxt: { fontWeight: "700", fontSize: 12.5 },
+  mini: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, marginHorizontal: 12, marginTop: 8, marginBottom: 2 },
+  miniTxt: { fontWeight: "700", fontSize: 12.5, flexShrink: 1 },
 });

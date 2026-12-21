@@ -12,6 +12,10 @@ import {
 } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
 import { router } from "expo-router";
+import { Alert } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import NetInfo from "@react-native-community/netinfo";
+import { cuentaRecordadaPublica, olvidarCuenta } from "../../src/auth/cuentaRecordada";
 
 const COLORS = {
   bg: "#F3F4F6",
@@ -30,9 +34,44 @@ const BRAND = {
 };
 
 export default function LoginScreen() {
-  const { user, loginSSO, loading } = useAuth();
+  const { user, loginSSO, loading, entrarConCuentaRecordada } = useAuth();
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  // Última cuenta que entró en este teléfono (para volver a entrar sin internet)
+  const [cuenta, setCuenta] = useState(null);
+  const [online, setOnline] = useState(true);
+  const [entrando, setEntrando] = useState(false);
+
+  useEffect(() => {
+    cuentaRecordadaPublica().then(setCuenta).catch(() => {});
+    const unsub = NetInfo.addEventListener((st) =>
+      setOnline(!!(st?.isConnected && st?.isInternetReachable !== false)),
+    );
+    return () => unsub?.();
+  }, []);
+
+  const handleCuentaRecordada = async () => {
+    setError("");
+    setEntrando(true);
+    try {
+      await entrarConCuentaRecordada();
+    } catch (e) {
+      setError(String(e?.message || "No se pudo entrar con la cuenta guardada."));
+    } finally {
+      setEntrando(false);
+    }
+  };
+
+  const handleOtraCuenta = () => {
+    Alert.alert(
+      "Usar otra cuenta",
+      "Se quitará la cuenta guardada de este teléfono. Para entrar con otra cuenta necesitarás internet.",
+      [
+        { text: "Cancelar", style: "cancel" },
+        { text: "Quitar", style: "destructive", onPress: async () => { await olvidarCuenta(); setCuenta(null); } },
+      ],
+    );
+  };
 
   useEffect(() => {
     if (!loading && user) {
@@ -93,6 +132,35 @@ export default function LoginScreen() {
               Inicia sesión con tu correo corporativo
             </Text>
           )}
+
+          {/* Solo sin internet: con red se entra normal con Microsoft */}
+          {cuenta?.vigente && !online ? (
+            <View style={{ marginBottom: 14 }}>
+              <TouchableOpacity
+                onPress={handleCuentaRecordada}
+                style={[styles.msButton, { backgroundColor: "#0A6ED1", borderColor: "#0A6ED1" }, (entrando || loading) && styles.disabledButton]}
+                disabled={entrando || loading}
+                activeOpacity={0.86}
+              >
+                {entrando ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons name={online ? "person-circle-outline" : "cloud-offline-outline"} size={22} color="#fff" />
+                )}
+                <Text style={[styles.msButtonText, { color: "#fff" }]} numberOfLines={1}>
+                  {online ? "Continuar como " : "Entrar sin internet como "}
+                  {cuenta.nombre || cuenta.correo}
+                </Text>
+              </TouchableOpacity>
+              <Text style={[styles.helper, { marginTop: 6, fontSize: 12 }]}>
+                {cuenta.correo}
+                {!online ? " · se confirmará con Face ID o el código del teléfono" : ""}
+              </Text>
+              <TouchableOpacity onPress={handleOtraCuenta}>
+                <Text style={[styles.helper, { color: "#0A6ED1", fontWeight: "600", marginTop: 2 }]}>Usar otra cuenta</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           <TouchableOpacity
             onPress={handleLoginSSO}

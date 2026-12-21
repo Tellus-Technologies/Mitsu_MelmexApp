@@ -4,8 +4,10 @@
 // al entrar a la lista de averías, para que "Crear orden" abra sin esperas.
 import api from "./api";
 import { ajustesDispositivo } from "../offline/perfilDispositivo";
+import { loadCatalogCache, saveCatalogCache } from "../offline/averiasCache";
 import { cacheFresco, TTL } from "../offline/frescura";
 import { isOnline } from "../offline/net";
+import { cacheGet } from "../offline/db";
 
 export const INTRM_BOM = "MX06GR478NL3-10P"; // BOM de referencia (igual que hoy en crearOrden)
 export const WERKS_DEF = "TLP1";
@@ -129,9 +131,29 @@ export const fetchMecanicosSupervisor = (correo, { force = false } = {}) => {
   );
 };
 
+/**
+ * Catálogo de causas de avería (Catálogo P) para "Asignar causa". Se guarda en el mismo
+ * lugar que ya lee el detalle del aviso (averiasCache). Vigencia 24 h.
+ */
+export async function fetchCatalogoCausasP({ force = false } = {}) {
+  const cached = await loadCatalogCache({ catalogo: "P" });
+  const fresco = cached?.items?.length && Date.now() - Number(cached?.savedAt || 0) < TTL.CATALOGO;
+  if (!force && fresco) return cached.items;
+  if (!(await isOnline())) return cached?.items || [];
+  const { data } = await api.get("/api/aviso-averia/catalogos/circunstancia", { params: { catalogo: "P" } });
+  if (Array.isArray(data) && data.length) {
+    await saveCatalogCache({ catalogo: "P", items: data });
+    return data;
+  }
+  return cached?.items || [];
+}
+
 /* ---------- Precarga en segundo plano ---------- */
 const concurrencia = () => ajustesDispositivo().concurrencia; // según el teléfono
 let enCurso = null;
+
+/** ¿Se están descargando catálogos en este momento? */
+export const precargaCatalogosEnCurso = () => !!enCurso;
 
 async function enParalelo(items, fn) {
   let i = 0;
@@ -159,6 +181,7 @@ export function precargarCatalogosSupervisor({ correo, werks = WERKS_DEF } = {})
       const [cats] = await Promise.all([
         fetchCategoriasMantto().catch(() => []),
         fetchMecanicosSupervisor(correo).catch(() => []),
+        fetchCatalogoCausasP().catch(() => []),
       ]);
       await enParalelo(cats || [], (c) => fetchMaterialesBom(c.Zeinr, werks));
       await enParalelo(MATERIAL_CATEGORIES, (cat) => fetchMaterialesCobertura(cat));
@@ -170,4 +193,55 @@ export function precargarCatalogosSupervisor({ correo, werks = WERKS_DEF } = {})
     }
   })();
   return enCurso;
+}
+
+/* ---------- ¿Qué catálogos ya están en el teléfono? ---------- */
+const hayEnCache = async (key) => {
+  try {
+    const c = await cacheGet(key);
+    return !!(c && c.value !== null && c.value !== undefined);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Revisa (sin llamar a SAP) qué catálogos ya están guardados para trabajar sin internet:
+ * causas (Catálogo P), mecánicos, categorías + BOM de cada una y consumibles.
+ * Devuelve { listos, total, faltan: [nombres] }.
+ */
+export async function estadoCatalogosSupervisor({ correo, werks = WERKS_DEF } = {}) {
+  const mail = s(correo).toLowerCase();
+  const centro = s(werks) || WERKS_DEF;
+  const partes = [];
+
+  const causas = await loadCatalogCache({ catalogo: "P" }).catch(() => null);
+  partes.push({ nombre: "Causas", ok: !!causas?.items?.length });
+  partes.push({ nombre: "Mecánicos", ok: mail ? await hayEnCache(`mecanicos:v1:${mail}`) : true });
+
+  let cats = [];
+  try {
+    cats = (await cacheGet("catalogo:categoriaMantto:v2"))?.value || [];
+  } catch {}
+  partes.push({ nombre: "Categorías", ok: cats.length > 0 });
+  let bomOk = cats.length > 0;
+  for (const c of cats) {
+    if (!(await hayEnCache(`bom:v2:${INTRM_BOM}:${s(c?.Zeinr)}:${centro}`))) {
+      bomOk = false;
+      break;
+    }
+  }
+  partes.push({ nombre: "Materiales BOM", ok: bomOk });
+
+  let consOk = true;
+  for (const cat of MATERIAL_CATEGORIES) {
+    if (!(await hayEnCache(`cobertura:v1:BASICO:${cat}`))) {
+      consOk = false;
+      break;
+    }
+  }
+  partes.push({ nombre: "Consumibles", ok: consOk });
+
+  const listos = partes.filter((p) => p.ok).length;
+  return { listos, total: partes.length, faltan: partes.filter((p) => !p.ok).map((p) => p.nombre) };
 }

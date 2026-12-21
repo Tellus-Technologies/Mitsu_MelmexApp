@@ -31,6 +31,9 @@ import * as Sharing from "expo-sharing";
 
 import Header from "../../../src/components/Header";
 import api from "../../../src/services/api";
+import { cacheFresco, TTL } from "../../../src/offline/frescura";
+import { cacheGet, cacheSet } from "../../../src/offline/db";
+import { enviarOEncolar, MSG_EN_COLA } from "../../../src/offline/enviarOEncolar";
 import { useAuth } from "../../../src/context/AuthContext";
 
 import { buildCartaNoMantenimientoHtml } from "../../../src/services/templates/noMantenimientoPdfTemplate";
@@ -209,6 +212,24 @@ const CHANGE_STATUS_PATH =
 const RESCHEDULE_PATH =
   "/api/odata/ZCS_RESCHEDULE_WORKORDER_SRV/WorkOrderHeaderSet";
 
+// ====== Caché / borrador (para trabajar sin señal y poder regenerar) ======
+const KEY_WO = (id) => `sup:wo:det:${id}`;
+const KEY_ADDR = (id) => `sup:wo:addr:${id}`;
+const KEY_CAUSAS = "catalogo:causasNoMantto:CS000001";
+const KEY_BORRADOR = (id) => `borrador:sup_nomantto:${id}`;
+const LLAVE_PDF = (id) => `SUP_CARTA_PDF:${id}`;
+const LLAVE_REPROG = (id) => `SUP_REPROG_NOMANTTO:${id}`;
+const LLAVE_QUITAR_0600 = (id) => `SUP_QUITAR_0600:${id}`;
+
+const leerDirecciones = (id) =>
+  cacheFresco(KEY_ADDR(id), TTL.DETALLE, async () => {
+    const { data } = await api.get(
+      `${WORKORDER_DETAIL_PATH}('${encodeURIComponent(id)}')/ToAddresses`,
+      { params: { $format: "json" } },
+    );
+    return Array.isArray(data?.d?.results) ? data.d.results : [];
+  });
+
 /* ===================== HELPERS SAP RETURNS ===================== */
 const pickSapReturns = (sapData) => {
   const arr =
@@ -294,6 +315,7 @@ export default function DetallesNoMantenimiento() {
 
   const signatureRef = useRef(null);
 
+
   const [loading, setLoading] = useState(true);
   const [wo, setWo] = useState(null);
 
@@ -318,6 +340,8 @@ export default function DetallesNoMantenimiento() {
 
   // Reprogramación solo se habilita tras PDF adjuntado.
   const [pdfEnviado, setPdfEnviado] = useState(false);
+  const [pdfEnCola, setPdfEnCola] = useState(false);
+  const [borradorCargado, setBorradorCargado] = useState(false);
 
   // PDF local para ver / descargar / compartir
   const [pdfLocalUri, setPdfLocalUri] = useState("");
@@ -340,6 +364,34 @@ export default function DetallesNoMantenimiento() {
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [fecha, setFecha] = useState(new Date());
   const [hora, setHora] = useState(new Date());
+
+  // Autoguardado: causa, descripción, firma y PDF quedan en el teléfono.
+  // Si se cierra la app o se va la señal, al volver se retoma donde se quedó.
+  useEffect(() => {
+    if (!id || !borradorCargado) return;
+    cacheSet(KEY_BORRADOR(id), {
+      selectedStatus,
+      descripcionConcreta,
+      firmaBase64Png,
+      causaConfirmada,
+      pdfEnviado,
+      pdfEnCola,
+      pdfLocalUri,
+      pdfFileName,
+      guardadoEn: Date.now(),
+    }).catch(() => {});
+  }, [
+    id,
+    borradorCargado,
+    selectedStatus,
+    descripcionConcreta,
+    firmaBase64Png,
+    causaConfirmada,
+    pdfEnviado,
+    pdfEnCola,
+    pdfLocalUri,
+    pdfFileName,
+  ]);
 
   const fechaHora = useMemo(() => {
     const d = new Date(fecha);
@@ -380,13 +432,7 @@ export default function DetallesNoMantenimiento() {
         `${api.defaults.baseURL}${url}`,
       );
 
-      const { data } = await api.get(url, {
-        params: {
-          $format: "json",
-        },
-      });
-
-      const results = Array.isArray(data?.d?.results) ? data.d.results : [];
+      const results = await leerDirecciones(id);
 
       const selectedAddress =
         results.length >= 2 ? results[1] : results.length === 1 ? results[0] : null;
@@ -435,19 +481,29 @@ export default function DetallesNoMantenimiento() {
         `${api.defaults.baseURL}${url}`,
       );
 
-      const { data } = await api.get(url, {
-        params: {
-          $format: "json",
-        },
+      // Caché primero: sin señal abre con lo último descargado
+      const d = await cacheFresco(KEY_WO(id), TTL.DETALLE, async () => {
+        const { data } = await api.get(url, { params: { $format: "json" } });
+        return data?.d || null;
       });
-
-      const d = data?.d || null;
       setWo(d);
 
-      setPdfEnviado(false);
-      setCausaConfirmada(false);
-      setPdfLocalUri("");
-      setPdfFileName("");
+      // Si ya se había avanzado la carta (firma/PDF), se recupera tal cual
+      const borr = (await cacheGet(KEY_BORRADOR(id).trim()).catch(() => null))?.value || null;
+      let pdfOk = false;
+      if (borr?.pdfLocalUri) {
+        const info = await FileSystem.getInfoAsync(borr.pdfLocalUri).catch(() => null);
+        pdfOk = !!info?.exists;
+      }
+      setSelectedStatus(borr?.selectedStatus || null);
+      setDescripcionConcreta(borr?.descripcionConcreta || "");
+      setFirmaBase64Png(borr?.firmaBase64Png || "");
+      setCausaConfirmada(!!borr?.causaConfirmada);
+      setPdfEnviado(!!borr?.pdfEnviado && pdfOk);
+      setPdfEnCola(!!borr?.pdfEnCola && pdfOk);
+      setPdfLocalUri(pdfOk ? borr.pdfLocalUri : "");
+      setPdfFileName(pdfOk ? borr?.pdfFileName || "" : "");
+      setBorradorCargado(true);
 
       const sd = parseSapDate(d?.StartDate);
 
@@ -475,15 +531,8 @@ export default function DetallesNoMantenimiento() {
           id,
         )}')/ToAddresses`;
 
-        const { data: dataDir } = await api.get(urlDir, {
-          params: {
-            $format: "json",
-          },
-        });
-
-        const results = Array.isArray(dataDir?.d?.results)
-          ? dataDir.d.results
-          : [];
+        void urlDir;
+        const results = await leerDirecciones(id);
 
         const selectedAddress =
           results.length >= 2
@@ -529,14 +578,15 @@ export default function DetallesNoMantenimiento() {
     try {
       setLoadingStatus(true);
 
-      const { data } = await api.get(STATUS_CATALOGO_PATH, {
-        params: {
-          $filter: "Stsma eq 'CS000001'",
-          $format: "json",
-        },
+      const results = await cacheFresco(KEY_CAUSAS, TTL.CATALOGO, async () => {
+        const { data } = await api.get(STATUS_CATALOGO_PATH, {
+          params: {
+            $filter: "Stsma eq 'CS000001'",
+            $format: "json",
+          },
+        });
+        return Array.isArray(data?.d?.results) ? data.d.results : [];
       });
-
-      const results = Array.isArray(data?.d?.results) ? data.d.results : [];
 
       const mapped = results
         .map((r) => ({
@@ -834,41 +884,24 @@ export default function DetallesNoMantenimiento() {
        * IMPORTANTE:
        * Se agrega sap-client/sap-language y timeout largo.
        */
-      const resp = await api.post(
-        `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
+      // Con señal se adjunta; si no, el PDF queda en la cola del teléfono
+      const r = await enviarOEncolar({
+        type: "SUP_CARTA_NO_MANTTO_PDF",
+        orderId: String(id),
+        endpoint: `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
         payload,
-        {
-          timeout: 300000,
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-        },
-      );
-
-      const sapData = resp?.data?.d || resp?.data;
-      const returns = pickSapReturns(sapData);
-
-      console.log(
-        "[CARTA_NO_MANTTO][PDF] SAP returns:",
-        JSON.stringify(returns, null, 2),
-      );
-
-      if (isFatalSapReturn(returns)) {
-        throw new Error(
-          formatSapMessages(returns) || "SAP regresó error al adjuntar el PDF.",
-        );
-      }
-
-      const msg = formatSapMessages(returns, 4);
+        dedupeKey: LLAVE_PDF(id),
+        descripcion: "Carta No Mantto: PDF firmado (supervisor)",
+      });
 
       setPdfEnviado(true);
+      setPdfEnCola(r.encolado);
       setFirmaModal(false);
 
       Alert.alert(
-        "PDF adjuntado",
-        msg
-          ? `PDF generado y adjuntado a SAP. Ahora puedes ver, descargar o reprogramar la orden.`
+        r.encolado ? "PDF guardado en el teléfono" : "PDF adjuntado",
+        r.encolado
+          ? `${MSG_EN_COLA}\n\nYa puedes reprogramar: se enviará después del PDF.`
           : "PDF generado y adjuntado a SAP. Ahora puedes ver, descargar o reprogramar la orden.",
       );
     } catch (e) {
@@ -952,33 +985,16 @@ export default function DetallesNoMantenimiento() {
         JSON.stringify(payloadReschedule, null, 2),
       );
 
-      const respReschedule = await api.post(
-        RESCHEDULE_PATH,
-        payloadReschedule,
-        {
-          timeout: 300000,
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-        },
-      );
-
-      {
-        const sapData = respReschedule?.data?.d || respReschedule?.data;
-        const returns = pickSapReturns(sapData);
-
-        console.log(
-          "[CARTA_NO_MANTTO][REPROGRAMAR] RESCHEDULE returns:",
-          JSON.stringify(returns, null, 2),
-        );
-
-        if (isFatalSapReturn(returns)) {
-          throw new Error(
-            formatSapMessages(returns) || "SAP regresó error al reprogramar.",
-          );
-        }
-      }
+      const rRep = await enviarOEncolar({
+        type: "SUP_REPROGRAMAR_NO_MANTTO",
+        orderId: String(id),
+        endpoint: RESCHEDULE_PATH,
+        payload: payloadReschedule,
+        dedupeKey: LLAVE_REPROG(id),
+        dependeDe: LLAVE_PDF(id),
+        soloCola: pdfEnCola,
+        descripcion: "Carta No Mantto: reprogramación",
+      });
 
       /**
        * 2) CHANGE WORKORDER
@@ -1008,33 +1024,32 @@ export default function DetallesNoMantenimiento() {
         JSON.stringify(payloadChange, null, 2),
       );
 
-      const respChange = await api.post(
-        `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
-        payloadChange,
-        {
-          timeout: 300000,
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
+      const rChg = await enviarOEncolar({
+        type: "SUP_QUITAR_0600",
+        orderId: String(id),
+        endpoint: `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
+        payload: payloadChange,
+        dedupeKey: LLAVE_QUITAR_0600(id),
+        dependeDe: LLAVE_REPROG(id),
+        soloCola: rRep.encolado,
+        descripcion: "Carta No Mantto: quitar estatus 0600",
+      });
+
+      // La carta terminó su ciclo: ya no hace falta el borrador
+      cacheSet(KEY_BORRADOR(id), null).catch(() => {});
+
+      if (rRep.encolado || rChg.encolado) {
+        Alert.alert("Guardado en el teléfono", MSG_EN_COLA, [
+          {
+            text: "OK",
+            onPress: () =>
+              router.replace({
+                pathname: "/supervisor/no_mantenimiento",
+                params: { refresh: String(Date.now()) },
+              }),
           },
-        },
-      );
-
-      {
-        const sapData = respChange?.data?.d || respChange?.data;
-        const returns = pickSapReturns(sapData);
-
-        console.log(
-          "[CARTA_NO_MANTTO][REPROGRAMAR] CHANGE returns:",
-          JSON.stringify(returns, null, 2),
-        );
-
-        if (isFatalSapReturn(returns)) {
-          throw new Error(
-            formatSapMessages(returns) ||
-              "SAP regresó error al quitar Carta No Mantto.",
-          );
-        }
+        ]);
+        return;
       }
 
       Alert.alert(
@@ -1236,7 +1251,9 @@ export default function DetallesNoMantenimiento() {
 
           {pdfEnviado ? (
             <Text style={styles.successText}>
-              PDF adjuntado correctamente. Reprogramación habilitada.
+              {pdfEnCola
+                ? "PDF guardado en el teléfono: se adjuntará a SAP al recuperar señal. Reprogramación habilitada."
+                : "PDF adjuntado correctamente. Reprogramación habilitada."}
             </Text>
           ) : null}
 

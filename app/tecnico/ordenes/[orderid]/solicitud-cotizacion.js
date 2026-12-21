@@ -31,6 +31,8 @@ import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildSolicitudCotizacionHtml } from "../../../../src/services/templates/solicitud_cotizacion/buildSolicitudCotizacionHtml";
+import { useAutoguardadoAsyncStorage } from "../../../../src/hooks/useBorradorFormulario";
+import { getOrdenSap, getDireccionesOrden } from "../../../../src/services/ordenParaFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -434,6 +436,7 @@ export default function SolicitudCotizacionForm() {
   const userName = getUserName(user);
   const safeOrderId = safe(orderid || "SIN_ORDEN");
 
+  const [draftListo, setDraftListo] = useState(false);
   const draftKey = useMemo(
     () => `solicitud_cotizacion:${safeOrderId || "local"}`,
     [safeOrderId]
@@ -473,7 +476,7 @@ export default function SolicitudCotizacionForm() {
 
     try {
       setLoadingOrder(true);
-      const resOrden = await api.get(`/api/ordenes/sap/${oid}`);
+      const resOrden = await getOrdenSap(oid);
       const orden = resOrden?.data || {};
 
       let razon = safe(orden.razon_social || orden.cliente || orden.Name1 || "");
@@ -481,9 +484,7 @@ export default function SolicitudCotizacionForm() {
       let telefono = safe(orden.TelNumber || orden.telefono || orden.phone || "");
 
       try {
-        const resAddr = await api.get(
-          `/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet('${oid}')/ToAddresses`
-        );
+        const resAddr = await getDireccionesOrden(oid);
         const results = resAddr?.data?.d?.results || resAddr?.data?.results || [];
         const mapped = mapDireccion(results?.[0]);
         razon = mapped.razonSocial || razon;
@@ -551,8 +552,11 @@ export default function SolicitudCotizacionForm() {
   }, [draftKey]);
 
   useEffect(() => {
-    loadDraft();
+    Promise.resolve(loadDraft()).finally(() => setDraftListo(true));
   }, [loadDraft]);
+
+  // Autoguardado: además del botón, cada cambio se guarda solo en el teléfono
+  useAutoguardadoAsyncStorage(draftKey, form, draftListo);
 
   const saveDraft = async () => {
     try {

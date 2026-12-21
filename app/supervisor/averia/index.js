@@ -37,6 +37,7 @@ import { fetchEstadoMaterialOrdenes } from "../../../src/services/recepcionesSup
 import { esReciente, TTL } from "../../../src/offline/frescura";
 import { precargarDetallesAvisos } from "../../../src/services/avisoDetallePrefetch";
 import { precargarCatalogosSupervisor } from "../../../src/services/catalogosSupervisor";
+import PanelOfflineSupervisor from "../../../src/components/offline/PanelOfflineSupervisor";
 import { fetchPrestamosAvisos, estadoPrincipal, LOAN_UI } from "../../../src/services/prestamosSupervisor";
 import { usePrestamosCola, ACTIVOS_PRE, ESTADO_PRE } from "../../../src/offline/prestamoQueue";
 import { useRecepciones, ACTIVOS as REC_ACTIVOS, ESTADO_REC } from "../../../src/offline/recepcionQueue";
@@ -827,6 +828,18 @@ export default function NotificacionesAveriaSupervisor() {
           extraData={[creaciones, segundo]}
           renderItem={renderItem}
           contentContainerStyle={styles.listContent}
+          ListHeaderComponent={
+            <PanelOfflineSupervisor
+              avisoIds={avisosKey ? avisosKey.split(",") : []}
+              correo={correoCola}
+              onDescargar={() => {
+                precargarDetallesAvisos(avisosKey.split(","))
+                  .catch(() => {})
+                  .then(() => precargarCatalogosSupervisor({ correo: correoCola }))
+                  .catch(() => {});
+              }}
+            />
+          }
           ListEmptyComponent={
             <Text
               style={{ textAlign: "center", marginTop: 24, color: COLORS.text }}

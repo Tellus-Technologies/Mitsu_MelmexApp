@@ -279,6 +279,7 @@ async function enviar(it) {
 
   await parchear(it.id, { estado: ESTADO_PRE.ENVIANDO, enviadoEn: Date.now(), intentos: it.intentos + 1 });
   console.log("[PRESTAMO QUEUE] Enviando:", { id: it.id, intento: it.intentos + 1 });
+  console.log("[PRESTAMO QUEUE] Payload:", JSON.stringify(it.payload));
 
   try {
     const res = await api.post(URL_PRESTAMO, it.payload, {

@@ -15,7 +15,7 @@ import { limpiarAlmacenamiento, conRescateDeEspacio, revisarEspacioDisponible } 
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import { evaluarDispositivo, revisarCierreInesperado, nombreActividad } from "./perfilDispositivo";
 import { protegerPendientesAlIniciar } from "./respaldoPendientes";
-import { Alert } from "react-native";
+import { Alert, AppState } from "react-native";
 import * as Application from "expo-application";
 import { Platform } from "react-native";
 import { subscribeOnline } from "./net";
@@ -134,6 +134,26 @@ export function OfflineProvider({ children, ensureValidToken }) {
       setSyncing(false);
     }
   }, [dbReady, ensureValidToken]);
+
+  // Reintento periódico y al volver a la app: si SAP estaba caído o la señal
+  // era débil, lo pendiente no se queda esperando a que cambie la red.
+  useEffect(() => {
+    if (!dbReady) return undefined;
+
+    const intentar = () => {
+      syncAll().catch(() => {});
+    };
+
+    const timer = setInterval(intentar, 2 * 60 * 1000);
+    const sub = AppState.addEventListener("change", (estado) => {
+      if (estado === "active") intentar();
+    });
+
+    return () => {
+      clearInterval(timer);
+      sub?.remove?.();
+    };
+  }, [dbReady, syncAll]);
 
   useEffect(() => {
     const unsub = subscribeOnline(async (isOn) => {

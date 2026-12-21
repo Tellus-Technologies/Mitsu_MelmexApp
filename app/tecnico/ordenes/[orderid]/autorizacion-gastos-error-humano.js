@@ -24,6 +24,8 @@ import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 
 import { buildAutorizacionGastosHtml } from "../../../../src/services/templates/autorizacion_gastos_error_humano/buildAutorizacionGastosHtml";
+import { useBorradorFormulario } from "../../../../src/hooks/useBorradorFormulario";
+import { useLocalSearchParams } from "expo-router";
 
 const UI = {
   bg: "#F4F6F8",
@@ -238,6 +240,34 @@ export default function AutorizacionGastosErrorHumanoForm() {
   const [voboMantenimiento, setVoboMantenimiento] = useState("");
   const [voboFinanzas, setVoboFinanzas] = useState("");
   const [enteradoDirector, setEnteradoDirector] = useState("");
+
+  const { orderid: orderidBorrador } = useLocalSearchParams();
+
+  // Borrador automático: lo capturado se guarda en el teléfono y se recupera
+  // al volver a abrir esta orden (aunque se cierre la app o se vaya la señal).
+  const borrador = useBorradorFormulario({
+    tipo: "autorizacion_gastos",
+    orderId: orderidBorrador,
+    valores: { mx, direccion, fechaEmision, noEquipo, razonSocial, tipoControl, fechaEntregaEquipo, fechaAcontecimientos, descripcionProblema, accionInmediata, resultadoFinal, refacciones, emitio, voboMantenimiento, voboFinanzas, enteradoDirector },
+    aplicar: (v) => {
+      if (v.mx !== undefined) setMx(v.mx);
+      if (v.direccion !== undefined) setDireccion(v.direccion);
+      if (v.fechaEmision !== undefined) setFechaEmision(v.fechaEmision);
+      if (v.noEquipo !== undefined) setNoEquipo(v.noEquipo);
+      if (v.razonSocial !== undefined) setRazonSocial(v.razonSocial);
+      if (v.tipoControl !== undefined) setTipoControl(v.tipoControl);
+      if (v.fechaEntregaEquipo !== undefined) setFechaEntregaEquipo(v.fechaEntregaEquipo);
+      if (v.fechaAcontecimientos !== undefined) setFechaAcontecimientos(v.fechaAcontecimientos);
+      if (v.descripcionProblema !== undefined) setDescripcionProblema(v.descripcionProblema);
+      if (v.accionInmediata !== undefined) setAccionInmediata(v.accionInmediata);
+      if (v.resultadoFinal !== undefined) setResultadoFinal(v.resultadoFinal);
+      if (v.refacciones !== undefined) setRefacciones(v.refacciones);
+      if (v.emitio !== undefined) setEmitio(v.emitio);
+      if (v.voboMantenimiento !== undefined) setVoboMantenimiento(v.voboMantenimiento);
+      if (v.voboFinanzas !== undefined) setVoboFinanzas(v.voboFinanzas);
+      if (v.enteradoDirector !== undefined) setEnteradoDirector(v.enteradoDirector);
+    },
+  });
 
   const [dateTarget, setDateTarget] = useState(null);
 

@@ -18,6 +18,8 @@ import { Calendar, LocaleConfig } from "react-native-calendars";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
+import { cacheFresco, TTL } from "../../../../src/offline/frescura";
+import { enviarOEncolar, MSG_EN_COLA } from "../../../../src/offline/enviarOEncolar";
 import { useAuth } from "../../../../src/context/AuthContext";
 
 /* ====================== Locale ES ====================== */
@@ -218,15 +220,21 @@ export default function NoMantenimiento() {
           ? buildODataDayFilter({ ymd: dayYmd, email: supervisorEmail })
           : buildODataRangeFilter({ startYmd, endYmd, email: supervisorEmail });
 
-        const res = await api.get(
-          "/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet",
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            params: { $filter: filter, $format: "json" },
+        // Caché primero: sin señal muestra lo último descargado de ese mes
+        const results = await cacheFresco(
+          `sup:reprog:nomant:${supervisorEmail}:${filter}`,
+          TTL.LISTA,
+          async () => {
+            const res = await api.get(
+              "/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet",
+              {
+                headers: { Authorization: `Bearer ${token}` },
+                params: { $filter: filter, $format: "json" },
+              }
+            );
+            return Array.isArray(res.data?.d?.results) ? res.data.d.results : [];
           }
         );
-
-        const results = Array.isArray(res.data?.d?.results) ? res.data.d.results : [];
 
         const mapped = results
           .map((x) => {
@@ -355,7 +363,8 @@ export default function NoMantenimiento() {
   }
 
   // ===== Cambiar Userstatus a 0012 (Reprogramación) =====
-  async function postUserStatus0012(orderId) {
+  // Va después de la reprogramación: si ésa quedó en cola, éste espera a que pase.
+  async function postUserStatus0012(orderId, { dependeDe, soloCola = false } = {}) {
     const payload = {
       OrderId: String(orderId),
       WorkOrderHeader: { Orderid: String(orderId) },
@@ -363,15 +372,17 @@ export default function NoMantenimiento() {
       Return: [],
     };
 
-    console.log("[NO_MANT][STATUS 0012] url:", CHANGE_STATUS_PATH);
     console.log("[NO_MANT][STATUS 0012] payload:", JSON.stringify(payload, null, 2));
 
-    return api.post(CHANGE_STATUS_PATH, payload, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
+    return enviarOEncolar({
+      type: "SUP_STATUS_0012",
+      orderId: String(orderId),
+      endpoint: CHANGE_STATUS_PATH,
+      payload,
+      dedupeKey: `SUP_STATUS_0012:${orderId}`,
+      dependeDe,
+      soloCola,
+      descripcion: "Reprogramación: estatus 0012",
     });
   }
 
@@ -401,26 +412,29 @@ export default function NoMantenimiento() {
       ReturnSet: [],
     };
 
+    let enCola = false;
+
     try {
       setSaving(true);
 
       console.log("[NO_MANT][RESCHEDULE] payload:", JSON.stringify(payload, null, 2));
 
-      // 1) Reprogramar fechas
-      const res1 = await api.post(RESCHEDULE_PATH, payload, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
+      // 1) Reprogramar fechas (con señal se manda; si no, a la cola del teléfono)
+      const llaveRep = `SUP_REPROG:${safeStr(editing.id)}`;
+      const res1 = await enviarOEncolar({
+        type: "SUP_REPROGRAMAR",
+        orderId: safeStr(editing.id),
+        endpoint: RESCHEDULE_PATH,
+        payload,
+        dedupeKey: llaveRep,
+        descripcion: `Reprogramación ${tempStart} a ${tempEnd}`,
       });
-
-      console.log("[NO_MANT][RESCHEDULE OK] response:", res1?.data);
+      enCola = res1.encolado;
 
       // 2) Poner Userstatus 0012
       try {
-        const res2 = await postUserStatus0012(editing.id);
-        console.log("[NO_MANT][STATUS 0012 OK] response:", res2?.data);
+        const res2 = await postUserStatus0012(editing.id, { dependeDe: llaveRep, soloCola: res1.encolado });
+        enCola = enCola || res2.encolado;
       } catch (e2) {
         console.error("[NO_MANT][STATUS 0012 ERROR]", e2?.response?.data || e2?.message || e2);
         Alert.alert(
@@ -434,10 +448,15 @@ export default function NoMantenimiento() {
       );
 
       closeEdit();
-      Alert.alert("Reprogramación lista", `Orden #${editing.id}\nInicio: ${tempStart}\nFin: ${tempEnd}`);
+      Alert.alert(
+        enCola ? "Guardado en el teléfono" : "Reprogramación lista",
+        enCola
+          ? `Orden #${editing.id}\nInicio: ${tempStart}\nFin: ${tempEnd}\n\n${MSG_EN_COLA}`
+          : `Orden #${editing.id}\nInicio: ${tempStart}\nFin: ${tempEnd}`
+      );
     } catch (error) {
       console.error("[NO_MANT][RESCHEDULE ERROR]", error?.response?.data || error?.message || error);
-      Alert.alert("Error", "No se pudo reprogramar en SAP (revisa logs del backend/BTP).");
+      Alert.alert("Error", error?.message || "No se pudo reprogramar en SAP (revisa logs del backend/BTP).");
     } finally {
       setSaving(false);
     }
@@ -506,21 +525,31 @@ export default function NoMantenimiento() {
 
       console.log("[NO_MANT][RESCHEDULE BULK] payload:", JSON.stringify(payload, null, 2));
 
-      // 1) Reprogramar fechas
-      const res1 = await api.post(RESCHEDULE_PATH, payload, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
+      // 1) Reprogramar fechas (un solo paquete; si no hay señal, a la cola)
+      const idsOrden = [...selectedIdsArray].map(safeStr).sort();
+      const llaveRep = `SUP_REPROG_BULK:${idsOrden.join(",")}:${ymdToSAP(bulkStart)}`;
+      const res1 = await enviarOEncolar({
+        type: "SUP_REPROGRAMAR",
+        orderId: idsOrden[0],
+        endpoint: RESCHEDULE_PATH,
+        payload,
+        dedupeKey: llaveRep,
+        descripcion: `Reprogramación masiva (${idsOrden.length} órdenes)`,
       });
 
-      console.log("[NO_MANT][RESCHEDULE BULK OK] response:", res1?.data);
-
-      // 2) Poner 0012 a todas (sin bloquear si alguna falla)
-      const statusResults = await Promise.allSettled(selectedIdsArray.map((id) => postUserStatus0012(id)));
+      // 2) Poner 0012 a todas, una por una (sin bloquear si alguna falla)
+      const statusResults = [];
+      for (const id of selectedIdsArray) {
+        try {
+          const r = await postUserStatus0012(id, { dependeDe: llaveRep, soloCola: res1.encolado });
+          statusResults.push({ status: "fulfilled", value: r });
+        } catch (e) {
+          statusResults.push({ status: "rejected", reason: e });
+        }
+      }
       const okCount = statusResults.filter((r) => r.status === "fulfilled").length;
       const failCount = statusResults.length - okCount;
+      const enColaBulk = res1.encolado || statusResults.some((r) => r.value?.encolado);
 
       if (failCount > 0) {
         Alert.alert(
@@ -537,10 +566,14 @@ export default function NoMantenimiento() {
       clearSelection();
       closeBulk();
 
-      Alert.alert("Reprogramación lista", `Se reprogramaron ${count} órdenes.\nInicio: ${bulkStart}\nFin: ${bulkEnd}`);
+      Alert.alert(
+        enColaBulk ? "Guardado en el teléfono" : "Reprogramación lista",
+        `Se reprogramaron ${count} órdenes.\nInicio: ${bulkStart}\nFin: ${bulkEnd}` +
+          (enColaBulk ? `\n\n${MSG_EN_COLA}` : "")
+      );
     } catch (error) {
       console.error("[NO_MANT][RESCHEDULE BULK ERROR]", error?.response?.data || error?.message || error);
-      Alert.alert("Error", "No se pudieron reprogramar las órdenes seleccionadas.");
+      Alert.alert("Error", error?.message || "No se pudieron reprogramar las órdenes seleccionadas.");
     } finally {
       setBulkSaving(false);
     }

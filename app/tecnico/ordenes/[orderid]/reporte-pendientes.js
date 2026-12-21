@@ -27,6 +27,8 @@ import * as Sharing from "expo-sharing";
 import api from "../../../../src/services/api";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildReportePendientesHtml } from "../../../../src/services/templates/reporte_pendientes/buildReportePendientesHtml";
+import { useBorradorFormulario } from "../../../../src/hooks/useBorradorFormulario";
+import { getOrdenSap, getDireccionesOrden } from "../../../../src/services/ordenParaFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -306,6 +308,36 @@ export default function ReportePendientesForm() {
   const [procedimiento, setProcedimiento] = useState("");
   const [solucionProblema, setSolucionProblema] = useState("");
 
+
+  // Borrador automático: lo capturado se guarda en el teléfono y se recupera
+  // al volver a abrir esta orden (aunque se cierre la app o se vaya la señal).
+  const borrador = useBorradorFormulario({
+    tipo: "reporte_pendientes",
+    orderId: orderid,
+    valores: { mx, folioPreventivo, numeroEquipo, razonSocial, direccion, telefono, tipoEquipo, fechaReporte, mecanicoReporta, fechaEnteradoSMA, firmaSelloSMA, descripcionProblema, seguimientoSupervisor, fechaSolucion, fechaEnteradoMec, auxiliar, firmaMec, procedimiento, solucionProblema },
+    aplicar: (v) => {
+      if (v.mx !== undefined) setMx(v.mx);
+      if (v.folioPreventivo !== undefined) setFolioPreventivo(v.folioPreventivo);
+      if (v.numeroEquipo !== undefined) setNumeroEquipo(v.numeroEquipo);
+      if (v.razonSocial !== undefined) setRazonSocial(v.razonSocial);
+      if (v.direccion !== undefined) setDireccion(v.direccion);
+      if (v.telefono !== undefined) setTelefono(v.telefono);
+      if (v.tipoEquipo !== undefined) setTipoEquipo(v.tipoEquipo);
+      if (v.fechaReporte !== undefined) setFechaReporte(v.fechaReporte);
+      if (v.mecanicoReporta !== undefined) setMecanicoReporta(v.mecanicoReporta);
+      if (v.fechaEnteradoSMA !== undefined) setFechaEnteradoSMA(v.fechaEnteradoSMA);
+      if (v.firmaSelloSMA !== undefined) setFirmaSelloSMA(v.firmaSelloSMA);
+      if (v.descripcionProblema !== undefined) setDescripcionProblema(v.descripcionProblema);
+      if (v.seguimientoSupervisor !== undefined) setSeguimientoSupervisor(v.seguimientoSupervisor);
+      if (v.fechaSolucion !== undefined) setFechaSolucion(v.fechaSolucion);
+      if (v.fechaEnteradoMec !== undefined) setFechaEnteradoMec(v.fechaEnteradoMec);
+      if (v.auxiliar !== undefined) setAuxiliar(v.auxiliar);
+      if (v.firmaMec !== undefined) setFirmaMec(v.firmaMec);
+      if (v.procedimiento !== undefined) setProcedimiento(v.procedimiento);
+      if (v.solucionProblema !== undefined) setSolucionProblema(v.solucionProblema);
+    },
+  });
+
   const [dateTarget, setDateTarget] = useState(null);
 
   const [showPreview, setShowPreview] = useState(false);
@@ -335,7 +367,7 @@ export default function ReportePendientesForm() {
       try {
         setLoading(true);
 
-        const resOrden = await api.get(`/api/ordenes/sap/${orderId}`);
+        const resOrden = await getOrdenSap(orderId);
         const orden = resOrden?.data || {};
 
         let razon = safe(
@@ -348,9 +380,7 @@ export default function ReportePendientesForm() {
         let tel = safe(orden.TelNumber || orden.telefono || orden.phone || "");
 
         try {
-          const resAddr = await api.get(
-            `/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet('${orderId}')/ToAddresses`
-          );
+          const resAddr = await getDireccionesOrden(orderId);
 
           const results = resAddr?.data?.d?.results || resAddr?.data?.results || [];
           const chosen = results?.[1] || results?.[0] || null;

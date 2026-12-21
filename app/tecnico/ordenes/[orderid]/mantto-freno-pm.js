@@ -28,6 +28,8 @@ import * as ImagePicker from "expo-image-picker";
 import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
 import { useAuth } from "../../../../src/context/AuthContext";
+import { useBorradorFormulario } from "../../../../src/hooks/useBorradorFormulario";
+import { getOrdenSap, getDireccionesOrden } from "../../../../src/services/ordenParaFormulario";
 
 const THEME = {
   bg: "#F4F6F8",
@@ -703,6 +705,15 @@ export default function ManttoFrenoPmScreen() {
   });
 
   const [form, setForm] = useState(() => createDefaultForm(""));
+
+  // Borrador automático: lo capturado se guarda en el teléfono y se recupera
+  // al volver a abrir esta orden (aunque se cierre la app o se vaya la señal).
+  const borrador = useBorradorFormulario({
+    tipo: "mantto_freno_pm",
+    orderId: orderid,
+    valores: form,
+    aplicar: (v) => setForm((s) => ({ ...s, ...v })),
+  });
   const [activeStep, setActiveStep] = useState(0);
   const [previewVisible, setPreviewVisible] = useState(false);
   const [previewHtml, setPreviewHtml] = useState("");
@@ -806,14 +817,12 @@ export default function ManttoFrenoPmScreen() {
 
     try {
       setLoading(true);
-      const resOrden = await api.get(`/api/ordenes/sap/${oid}`);
+      const resOrden = await getOrdenSap(oid);
       const dataOrden = resOrden?.data || {};
       let clienteFromAddress = "";
 
       try {
-        const resAddr = await api.get(
-          `/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet('${oid}')/ToAddresses`
-        );
+        const resAddr = await getDireccionesOrden(oid);
         const results = resAddr?.data?.d?.results || resAddr?.data?.results || [];
         clienteFromAddress = safeStr(results?.[0]?.Name1);
       } catch (addrError) {

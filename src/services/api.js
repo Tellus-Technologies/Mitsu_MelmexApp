@@ -46,6 +46,11 @@ api.interceptors.response.use(
       url: err?.config?.url,
       baseURL: err?.config?.baseURL,
       status,
+      // Texto de SAP visible directo en consola (antes salía como [Object])
+      sapMessage:
+        err?.response?.data?.error?.message?.value ||
+        err?.response?.data?.error?.message ||
+        undefined,
       data: err?.response?.data,
     });
 

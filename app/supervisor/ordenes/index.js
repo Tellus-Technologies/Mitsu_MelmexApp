@@ -28,6 +28,14 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 
 import { isOnline } from "../../../src/offline/net";
 import { fetchOrdenesSupervisor } from "../../../src/services/ordenesSupervisor";
+import { ChipTipoOrden, FiltroTipoOrden, pasaFiltroTipo } from "../../../src/components/ordenes/TipoOrden";
+
+// Clase de la orden (SM02, SM05…) venga como venga del backend
+const claseOrdenSup = (o) =>
+  String(
+    o?.order_type || o?.OrderType || o?.Ordertype || o?.Auart ||
+    o?._raw?.OrderType || o?._raw?.Ordertype || o?._raw?.Auart || ""
+  ).trim().toUpperCase();
 import {
   fetchOrdenDetalleSupervisor,
   fetchOperacionesSupervisor,
@@ -482,6 +490,8 @@ export default function ListaOrdenesSupervisor() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
   const [selectedStatus, setSelectedStatus] = useState("all");
+  // Filtro rápido por tipo de trabajo: todas / preventivo / reparación
+  const [tipoFiltro, setTipoFiltro] = useState("todas");
   const [showStatusModal, setShowStatusModal] = useState(false);
 
   const requestIdRef = useRef(0);
@@ -850,6 +860,10 @@ export default function ListaOrdenesSupervisor() {
               {st.label}
             </Text>
           </View>
+        </View>
+
+        <View style={{ marginTop: 4, marginBottom: 2 }}>
+          <ChipTipoOrden clase={claseOrdenSup(item)} />
         </View>
 
         <View style={styles.cardMiddleRow}>
@@ -1344,7 +1358,17 @@ export default function ListaOrdenesSupervisor() {
         />
       ) : (
         <FlatList
-          data={filteredOrdenes}
+          data={filteredOrdenes.filter((o) => pasaFiltroTipo(claseOrdenSup(o), tipoFiltro))}
+          ListHeaderComponent={
+            filteredOrdenes.length > 0 ? (
+              <FiltroTipoOrden
+                ordenes={filteredOrdenes}
+                getClase={claseOrdenSup}
+                value={tipoFiltro}
+                onChange={setTipoFiltro}
+              />
+            ) : null
+          }
           keyExtractor={(it, idx) => `${String(it.orderid)}-${idx}`}
           renderItem={renderItem}
           contentContainerStyle={styles.listContent}

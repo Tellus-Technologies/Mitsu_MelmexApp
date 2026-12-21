@@ -27,6 +27,7 @@ import * as Sharing from "expo-sharing";
 
 import Header from "../../../../src/components/Header";
 import { buildSolicitudPrestamoRefaccionesHtml } from "../../../../src/services/templates/solicitud_prestamo_refacciones/buildSolicitudPrestamoRefaccionesHtml";
+import { useAutoguardadoAsyncStorage } from "../../../../src/hooks/useBorradorFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -233,6 +234,7 @@ export default function SolicitudPrestamoRefaccionesForm() {
   const { orderid } = useLocalSearchParams();
   const safeOrderId = safe(orderid || "local");
 
+  const [draftListo, setDraftListo] = useState(false);
   const draftKey = useMemo(
     () => `solicitud_prestamo_refacciones:${safeOrderId || "local"}`,
     [safeOrderId]
@@ -357,8 +359,11 @@ export default function SolicitudPrestamoRefaccionesForm() {
   }, [draftKey]);
 
   useEffect(() => {
-    loadDraft();
+    Promise.resolve(loadDraft()).finally(() => setDraftListo(true));
   }, [loadDraft]);
+
+  // Autoguardado: además del botón, cada cambio se guarda solo en el teléfono
+  useAutoguardadoAsyncStorage(draftKey, buildPayload(), draftListo);
 
   const saveDraft = useCallback(async () => {
     try {

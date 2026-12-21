@@ -26,6 +26,7 @@ import * as Sharing from "expo-sharing";
 
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildReporteTerminacionHtml } from "../../../../src/services/templates/reporte_terminacion/buildReporteTerminacionHtml";
+import { useBorradorFormulario } from "../../../../src/hooks/useBorradorFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -325,6 +326,35 @@ export default function ReporteTerminacionForm() {
   const [nombreFirmaCliente, setNombreFirmaCliente] = useState("");
   const [puestoCliente, setPuestoCliente] = useState("");
   const [firmaCliente, setFirmaCliente] = useState("");
+
+
+  // Borrador automático: lo capturado se guarda en el teléfono y se recupera
+  // al volver a abrir esta orden (aunque se cierre la app o se vaya la señal).
+  const borrador = useBorradorFormulario({
+    tipo: "terminacion_conformidad",
+    orderId: orderid,
+    valores: { folioReporte, fecha, mx, numeroCotizacion, nombreCliente, direccion, numeroElevador, horaEntrada, horaSalida, numeroDepto, mecanicos, descripcionTrabajo, refacciones, notas, refaccionesEntregadas, nombreFirmaCliente, puestoCliente, firmaCliente },
+    aplicar: (v) => {
+      if (v.folioReporte !== undefined) setFolioReporte(v.folioReporte);
+      if (v.fecha !== undefined) setFecha(v.fecha);
+      if (v.mx !== undefined) setMx(v.mx);
+      if (v.numeroCotizacion !== undefined) setNumeroCotizacion(v.numeroCotizacion);
+      if (v.nombreCliente !== undefined) setNombreCliente(v.nombreCliente);
+      if (v.direccion !== undefined) setDireccion(v.direccion);
+      if (v.numeroElevador !== undefined) setNumeroElevador(v.numeroElevador);
+      if (v.horaEntrada !== undefined) setHoraEntrada(v.horaEntrada);
+      if (v.horaSalida !== undefined) setHoraSalida(v.horaSalida);
+      if (v.numeroDepto !== undefined) setNumeroDepto(v.numeroDepto);
+      if (v.mecanicos !== undefined) setMecanicos(v.mecanicos);
+      if (v.descripcionTrabajo !== undefined) setDescripcionTrabajo(v.descripcionTrabajo);
+      if (v.refacciones !== undefined) setRefacciones(v.refacciones);
+      if (v.notas !== undefined) setNotas(v.notas);
+      if (v.refaccionesEntregadas !== undefined) setRefaccionesEntregadas(v.refaccionesEntregadas);
+      if (v.nombreFirmaCliente !== undefined) setNombreFirmaCliente(v.nombreFirmaCliente);
+      if (v.puestoCliente !== undefined) setPuestoCliente(v.puestoCliente);
+      if (v.firmaCliente !== undefined) setFirmaCliente(v.firmaCliente);
+    },
+  });
 
   const [dateTarget, setDateTarget] = useState(null);
   const [timeTarget, setTimeTarget] = useState(null);

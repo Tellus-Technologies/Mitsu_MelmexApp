@@ -49,6 +49,7 @@ import { useOrdenesTecnico } from "../../../../src/context/OrdenesTecnicoContext
 import {
   fetchDatosNoMantenimiento,
   guardarCartaNoMantenimiento,
+  enviarCartaNoMantenimiento,
 } from "../../../../src/services/noMantenimiento";
 
 import {
@@ -249,74 +250,27 @@ export default function CartaNoMantenimientoForm() {
       motivo_no_mantenimiento: descripcionTrim,
     };
 
-    // Sin internet: se guarda en la cola del teléfono y se envía sola al volver la señal
-    if (!(await hayInternet())) {
-      try {
-        setSaving(true);
-        await outboxAdd({
-          id: `carta_${orderId}_${Date.now()}`,
-          type: "CARTA_NO_MANTTO",
-          request: { method: "POST", url: "/api/carta-no-mantenimiento", body: payload },
-          dedupeKey: `CARTA_NO_MANTTO:${orderId}`,
-        });
-        await patchLocalStatus0600(orderId);
-        registrarBitacora({ accion: "CARTA_NO_MANTTO", paso: PASO.ENCOLADO, orden: orderId, mensaje: "Carta guardada sin internet" });
-        Alert.alert(
-          "Guardada sin internet",
-          `La carta de la orden #${orderId} quedó guardada en el teléfono y se enviará a SAP en cuanto haya señal.`,
-          [{ text: "Volver al detalle", onPress: () => volverAlDetalleOrden(orderId) }],
-        );
-      } catch (eCola) {
-        Alert.alert("Error", "No se pudo guardar la carta en el teléfono.");
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-
     try {
       setSaving(true);
 
-      const okToken = await ensureValidToken?.();
+      // Con señal se manda; si no hay o se cae a medio envío, queda en el teléfono
+      // y se reintenta solo hasta que SAP confirme el 0600. No se pierde.
+      const r = await enviarCartaNoMantenimiento(payload);
 
-      if (okToken === false) {
-        throw new Error("Token inválido");
-      }
+      // El teléfono ya la muestra como Carta No Mantto, aunque siga en cola
+      await patchLocalStatus0600(orderId);
 
-      /**
-       * IMPORTANTE:
-       * Ya NO hacemos POST directo a /api/odata desde aquí.
-       * El backend /api/carta-no-mantenimiento debe ser quien mande el 0600 a SAP.
-       */
-      const result = await guardarCartaNoMantenimiento(payload);
-
-      const sapOk = result?.sap?.ok !== false;
-
-      if (sapOk) {
-        await patchLocalStatus0600(orderId);
-
+      if (r.encolado) {
+        Alert.alert(
+          "Carta guardada en el teléfono",
+          `La carta de la orden #${orderId} quedó guardada y se enviará a SAP automáticamente en cuanto haya señal estable (Diagnóstico › Envíos a SAP).`,
+          [{ text: "OK", onPress: () => volverAlDetalleOrden(orderId) }],
+        );
+      } else {
         Alert.alert(
           "Listo",
           `La orden #${orderId} fue marcada como NO MANTENIMIENTO`,
-          [
-            {
-              text: "Volver al detalle",
-              onPress: () => volverAlDetalleOrden(orderId),
-            },
-          ],
-        );
-      } else {
-        console.log("[CARTA NO MANTTO] SAP respondió error:", result?.sap);
-
-        Alert.alert(
-          "Guardado con observación",
-          `La carta se guardó, pero SAP no confirmó el cambio a 0600 para la orden #${orderId}. Revisa logs o intenta más tarde.`,
-          [
-            {
-              text: "Volver al detalle",
-              onPress: () => volverAlDetalleOrden(orderId),
-            },
-          ],
+          [{ text: "OK", onPress: () => volverAlDetalleOrden(orderId) }],
         );
       }
     } catch (e) {
@@ -325,9 +279,10 @@ export default function CartaNoMantenimientoForm() {
         e?.response?.data || e?.message || e,
       );
 
+      // Aquí sólo llega un rechazo real (SAP/backend contestó con error)
       Alert.alert(
-        "Error",
-        "No se pudo guardar la carta de no mantenimiento.",
+        "No se pudo guardar",
+        e?.response?.data?.message || e?.message || "No se pudo guardar la carta de no mantenimiento.",
       );
     } finally {
       setSaving(false);

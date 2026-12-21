@@ -14,8 +14,10 @@ function accionBitacora(item) {
   if (t.includes("PENDIENTE_FIRMA")) return "FIRMA";
   if (t === "PDF") return "PDF";
   if (t === "AVISO_AVERIA_CREATE") return "AVISO";
+  if (t === "CARTA_NO_MANTTO") return "CARTA_NO_MANTTO";
   if (/riesgo|tbm/i.test(ep)) return "TBM";
   if (/WorkOrderBulkSet/i.test(ep)) return "ENVIO_MASIVO";
+  if (t.startsWith("SUP_")) return t.replace(/^SUP_/, "SUPERVISOR_");
   return t || "COLA_SAP";
 }
 function refBitacora(item) {
@@ -898,6 +900,13 @@ async function upsertSapQueueItemInterno({
   payload,
   dedupeKey,
   key,
+  params,
+  validarReturn = false,
+  timeoutMs,
+  descripcion,
+  modulo,
+  dependeDe,
+  validarSapOk = false,
 }) {
   const orderIdNorm = safeStr(orderId);
   const finalKey =
@@ -932,6 +941,13 @@ async function upsertSapQueueItemInterno({
       tries: 0,
       syncState: SYNC_STATE_PENDING,
       lastError: null,
+      ...(params ? { params } : {}),
+      ...(validarReturn ? { validarReturn: true } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(descripcion ? { descripcion: safeStr(descripcion) } : {}),
+      ...(modulo ? { modulo: safeStr(modulo) } : {}),
+      ...(dependeDe ? { dependeDe: safeStr(dependeDe) } : {}),
+      ...(validarSapOk ? { validarSapOk: true } : {}),
     };
 
     if (item.dedupeKey) {
@@ -1185,6 +1201,93 @@ async function waitForOrderGap(orderKey) {
 let sapQueueRun = null;
 let sapQueueRerun = false;
 
+/*
+ * La notificación (CONFIRMATIONS) de una orden SIEMPRE debe llegar a SAP
+ * antes que su estatus 0300 (cierre + PDF). Si en la cola quedó al revés
+ * (items viejos), se mueve la notificación justo antes del 0300.
+ */
+function esCierre0300(item) {
+  const t = normalizeType(item?.type);
+  return t === "PENDIENTE_FIRMA_0300" || t === "PENDIENTE_FIRMA_BULK_0300";
+}
+
+function esNotificacion(item) {
+  return normalizeType(item?.type) === "CONFIRMATIONS";
+}
+
+function compartenOrden(a, b) {
+  const ordenesA = getQueueItemOrderIds(a);
+  if (!ordenesA.length) return false;
+  const ordenesB = new Set(getQueueItemOrderIds(b));
+  return ordenesA.some((o) => ordenesB.has(o));
+}
+
+function notificacionesAntesDelCierre(queue) {
+  const lista = [...queue];
+  for (let i = 0; i < lista.length; i++) {
+    if (!esCierre0300(lista[i])) continue;
+    for (let j = i + 1; j < lista.length; j++) {
+      if (esNotificacion(lista[j]) && compartenOrden(lista[j], lista[i])) {
+        const [conf] = lista.splice(j, 1);
+        lista.splice(i, 0, conf);
+        i++; // el cierre se recorrió una posición
+      }
+    }
+  }
+  return lista;
+}
+
+function mensajeSap(error) {
+  const data = error?.response?.data;
+  return (
+    data?.error?.message?.value ||
+    data?.error?.message ||
+    data?.message ||
+    error?.message ||
+    "error"
+  );
+}
+
+// Corte de red, timeout o sesión vencida: no es un rechazo de SAP, así que
+// NO cuenta como intento (se reintenta sin límite cuando vuelva la señal).
+function esFallaDeRed(error) {
+  const st = Number(error?.response?.status || 0);
+  if (!error?.response) return true;
+  return [401, 403, 408, 429, 502, 503, 504].includes(st);
+}
+
+// SAP a veces contesta 200/201 pero con errores dentro de Return.
+function erroresReturnSap(data) {
+  const d = data?.d || data || {};
+  const lista = []
+    .concat(d?.Return?.results || d?.Return || [])
+    .concat(d?.ReturnSet?.results || d?.ReturnSet || []);
+  return (Array.isArray(lista) ? lista : [])
+    .filter((r) => ["E", "A"].includes(String(r?.Type || r?.type || "").toUpperCase()))
+    .map((r) => String(r?.Message || r?.message || "").trim())
+    .filter(Boolean);
+}
+
+function validarRespuestaSap(item, response) {
+  // Backend propio (p. ej. carta no mantto): guardó, pero SAP no aplicó el cambio
+  if (item?.validarSapOk && response?.data?.sap?.ok === false) {
+    const msg =
+      response?.data?.sap?.message ||
+      response?.data?.sap?.error ||
+      "SAP no confirmó el cambio.";
+    const e = new Error(String(msg));
+    e.response = { status: 200, data: { message: String(msg) } };
+    throw e;
+  }
+  if (!item?.validarReturn) return;
+  const errores = erroresReturnSap(response?.data);
+  if (errores.length) {
+    const e = new Error(errores.join(" | "));
+    e.response = { status: 200, data: { message: errores.join(" | ") } };
+    throw e;
+  }
+}
+
 export function processSapQueue(options) {
   if (sapQueueRun) {
     sapQueueRerun = true;
@@ -1230,7 +1333,7 @@ async function processSapQueueOnce({
     };
   }
 
-  const queue = await loadQueue();
+  const queue = notificacionesAntesDelCierre(await loadQueue());
 
   await logSapQueueDiagnostics(
     "[SAP QUEUE][ANTES DE PROCESAR]",
@@ -1294,6 +1397,13 @@ async function processSapQueueOnce({
   let blockedInvalid = 0;
   let retryableFailures = 0;
 
+  // Notificaciones que no pasaron en esta corrida (error o bloqueadas):
+  // su cierre 0300 se queda esperando para no cerrar una orden sin notificar.
+  const notificacionesPendientes = [];
+  const cierreDebeEsperar = (item) =>
+    esCierre0300(item) &&
+    notificacionesPendientes.some((conf) => compartenOrden(conf, item));
+
   for (const rawItem of queue) {
     if (
       !rawItem ||
@@ -1320,10 +1430,39 @@ async function processSapQueueOnce({
         item?.syncState,
       );
 
+    // Cadena de pasos (p. ej. PDF -> reprogramar -> quitar 0600): si el paso
+    // anterior sigue en la cola (falló o espera), éste espera sin sumar intento.
+    if (
+      item?.dependeDe &&
+      keep.some(
+        (k) =>
+          k &&
+          typeof k === "object" &&
+          safeStr(k.dedupeKey || k.key) === safeStr(item.dependeDe),
+      )
+    ) {
+      keep.push(item);
+      continue;
+    }
+
+    if (cierreDebeEsperar(item)) {
+      keep.push(item); // sin sumar intento: solo espera a la notificación
+      registrarBitacora({
+        accion: accionBitacora(item),
+        paso: PASO.SAP_ERROR,
+        orden: item?.orderId,
+        ref: refBitacora(item),
+        mensaje: "Esperando a que SAP acepte la notificación de la orden antes de cerrarla.",
+        extra: { intento: tries },
+      });
+      continue;
+    }
+
     if (
       syncState ===
       SYNC_STATE_BLOCKED
     ) {
+      if (esNotificacion(item)) notificacionesPendientes.push(item);
       keep.push({
         ...item,
         syncState:
@@ -1340,6 +1479,7 @@ async function processSapQueueOnce({
     }
 
     if (tries >= MAX_TRIES) {
+      if (esNotificacion(item)) notificacionesPendientes.push(item);
       keep.push(
         makeBlockedQueueItem(
           item,
@@ -1432,11 +1572,13 @@ async function processSapQueueOnce({
         ) {
           const gapKey = bulkOrderKeyOf(item, sendPayload, endpoint);
           await waitForOrderGap(gapKey);
-          await apiInstance.post(
+          const resp = await apiInstance.post(
             endpoint,
             sendPayload,
+            { timeout: item?.timeoutMs || 300000 },
           );
           if (gapKey) lastBulkPostByOrder.set(gapKey, Date.now());
+          validarRespuestaSap(item, resp);
         } else {
           const attachmentEndpoint =
             safeStr(
@@ -1497,25 +1639,31 @@ async function processSapQueueOnce({
         if (method === "post") {
           const gapKey = bulkOrderKeyOf(item, sendPayload, endpoint);
           await waitForOrderGap(gapKey);
-          await apiInstance.post(
+          const resp = await apiInstance.post(
             endpoint,
             sendPayload,
+            item?.params ? { params: item.params, timeout: item?.timeoutMs || 300000 } : { timeout: item?.timeoutMs || 300000 },
           );
           if (gapKey) lastBulkPostByOrder.set(gapKey, Date.now());
+          validarRespuestaSap(item, resp);
         } else if (
           method === "patch"
         ) {
-          await apiInstance.patch(
+          const resp = await apiInstance.patch(
             endpoint,
             sendPayload,
+            item?.params ? { params: item.params } : undefined,
           );
+          validarRespuestaSap(item, resp);
         } else if (
           method === "put"
         ) {
-          await apiInstance.put(
+          const resp = await apiInstance.put(
             endpoint,
             sendPayload,
+            item?.params ? { params: item.params } : undefined,
           );
+          validarRespuestaSap(item, resp);
         } else {
           throw new Error(
             "Método no soportado",
@@ -1583,11 +1731,13 @@ async function processSapQueueOnce({
         continue;
       }
 
+      const deRed = esFallaDeRed(error);
+
       const nextTries =
-        tries + 1;
+        deRed ? tries : tries + 1;
 
       const reachedMax =
-        nextTries >= MAX_TRIES;
+        !deRed && nextTries >= MAX_TRIES;
 
       const nextItem = {
         ...item,
@@ -1602,18 +1752,18 @@ async function processSapQueueOnce({
         updatedAt:
           nowMs(),
         lastError:
-          error?.message ||
-          "error",
+          mensajeSap(error),
       };
 
       keep.push(nextItem);
+      if (esNotificacion(item)) notificacionesPendientes.push(item);
 
       registrarBitacora({
         accion: accionBitacora(item),
         paso: reachedMax ? PASO.BLOQUEADO : PASO.SAP_ERROR,
         orden: item?.orderId,
         ref: refBitacora(item),
-        mensaje: `${error?.response?.status ? `HTTP ${error.response.status} - ` : ""}${error?.message || "error"}`,
+        mensaje: `${error?.response?.status ? `HTTP ${error.response.status} - ` : ""}${mensajeSap(error)}`,
         extra: { intento: nextTries },
       });
 
@@ -1716,6 +1866,59 @@ async function processSapQueueOnce({
     releasedLocalFiles:
       releasableUris.length,
   };
+}
+
+/**
+ * Reactiva los envíos con error o bloqueados (p. ej. después de corregir
+ * algo en SAP): reinicia intentos para que la cola los vuelva a mandar.
+ * No borra nada.
+ */
+export async function reintentarColaSap() {
+  const queue = await loadQueue();
+  const next = queue.map((item) =>
+    item && typeof item === "object"
+      ? { ...item, tries: 0, syncState: SYNC_STATE_PENDING, updatedAt: nowMs() }
+      : item,
+  );
+  await saveQueue(next);
+  return next.length;
+}
+
+/**
+ * Estado de envío a SAP por orden, para mostrarlo en la lista del técnico.
+ * Llave: número de orden sin ceros a la izquierda.
+ *   { estado: "enviando" | "error", mensaje, pendientes }
+ * "error" = algún envío de la orden ya falló al menos una vez (o quedó bloqueado).
+ * Si la orden no aparece, no tiene nada pendiente: todo llegó a SAP.
+ */
+export async function getEnviosPorOrden() {
+  const queue = await loadQueue();
+  const out = {};
+  const limpiar = (v) => safeStr(v).replace(/^0+/, "");
+
+  queue.forEach((item) => {
+    if (!item || typeof item !== "object") return;
+    const ids = new Set(getQueueItemOrderIds(item).map(limpiar));
+    const propio = safeStr(item?.orderId);
+    if (propio && !propio.startsWith("PAQUETE")) ids.add(limpiar(propio));
+
+    const fallo =
+      Number(item?.tries || 0) > 0 ||
+      normalizeSyncState(item?.syncState) === SYNC_STATE_BLOCKED;
+
+    ids.forEach((id) => {
+      if (!id) return;
+      const prev = out[id] || { estado: "enviando", mensaje: "", pendientes: 0 };
+      prev.pendientes += 1;
+      if (fallo && prev.estado !== "error") {
+        prev.estado = "error";
+        prev.mensaje = safeStr(item?.lastError);
+      }
+      out[id] = prev;
+    });
+  });
+
+  return out;
 }
 
 export async function getSapQueue() {

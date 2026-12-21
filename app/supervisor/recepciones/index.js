@@ -192,7 +192,8 @@ export default function RecepcionesSupervisor() {
         {!!item.notas && (
           <View style={styles.notesPreview}>
             <Ionicons name="document-text-outline" size={14} color={COLORS.accent} />
-            <Text style={styles.notesPreviewText} numberOfLines={2}>
+            {/* Se muestra completo: chofer, placas, guía, etc. (antes se cortaba a 2 líneas) */}
+            <Text style={styles.notesPreviewText}>
               {item.notas}
             </Text>
           </View>

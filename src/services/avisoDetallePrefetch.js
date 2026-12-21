@@ -8,6 +8,7 @@ import { esReciente, TTL } from "../offline/frescura";
 import { loadAveriaDetailCache, saveAveriaDetailCache } from "../offline/averiasCache";
 
 const LIMITE = 30; // avisos más recientes de la lista
+export const LIMITE_PRECARGA_AVISOS = LIMITE;
 const concurrencia = () => ajustesDispositivo().concurrencia; // según el teléfono
 
 /** Misma consulta que hace la pantalla de detalle */
@@ -30,6 +31,9 @@ export async function fetchAvisoDetalleOnline(averiaid) {
 }
 
 let enCurso = null;
+
+/** ¿Se están descargando detalles de avisos en este momento? */
+export const precargaAvisosEnCurso = () => !!enCurso;
 
 /** Precarga los detalles que no estén frescos. No bloquea ni lanza errores. */
 export function precargarDetallesAvisos(avisoIds = []) {

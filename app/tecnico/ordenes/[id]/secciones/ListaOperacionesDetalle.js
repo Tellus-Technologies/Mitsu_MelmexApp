@@ -67,6 +67,19 @@ function hashTextToIndex(text, max) {
   return hash % max;
 }
 
+// Texto que se muestra para operaciones sin ubicación (Usr02 vacío). La clave interna
+// sigue siendo "SIN UBICACIÓN" para no cambiar los ids de las operaciones ya guardadas.
+function etiquetaGrupo(grp, esCorrectivo) {
+  if (grp !== "SIN UBICACIÓN") return grp;
+  return esCorrectivo ? "Trabajos de reparación" : "Otras operaciones";
+}
+
+// Categoría a mostrar: en correctivos sin categoría se muestra "CORRECTIVO"; en las demás, nada
+function categoriaVisible(categoria, esCorrectivo) {
+  if (categoria && categoria !== "SIN CATEGORÍA") return categoria;
+  return esCorrectivo ? "CORRECTIVO" : "";
+}
+
 function getCategoryColor(categoria) {
   return CATEGORY_COLORS[
     hashTextToIndex(categoria || "SIN CATEGORÍA", CATEGORY_COLORS.length)
@@ -127,6 +140,7 @@ export function ListaOperacionesAgrupadas({
   setCheckedMap,
 
   orderId,
+  esCorrectivo = false,
 }) {
   const grouped = useMemo(() => agruparPorUsr02(operaciones), [operaciones]);
 
@@ -356,7 +370,7 @@ export function ListaOperacionesAgrupadas({
                       ]}
                       numberOfLines={1}
                     >
-                      {grp}
+                      {etiquetaGrupo(grp, esCorrectivo)}
                     </Text>
 
                     <View
@@ -495,6 +509,7 @@ export function ListaOperacionesAgrupadas({
                           index={idx}
                           styles={styles}
                           FIORI={FIORI}
+                          esCorrectivo={esCorrectivo}
                           allowChecks={finalizeMode}
                           checked={checked}
                           onToggleCheck={() =>
@@ -523,6 +538,7 @@ export function ItemOperacionDetalle({
   allowChecks = false,
   checked = false,
   onToggleCheck,
+  esCorrectivo = false,
 }) {
   const est = normalizeEstatus(op);
 
@@ -548,10 +564,10 @@ export function ItemOperacionDetalle({
 
   const desc = normalizeDescription(op);
   const stk = normalizeStandardTextKey(op);
-  const categoria = normalizeCategoria(op);
-  const categoryColor = getCategoryColor(categoria);
-
   const stkNorm = stk.toLowerCase().trim();
+  // Sin categoría: "CORRECTIVO" en órdenes correctivas; en las demás no se muestra el chip
+  const categoria = stkNorm ? stk.toUpperCase() : categoriaVisible(normalizeCategoria(op), esCorrectivo);
+  const categoryColor = categoria ? getCategoryColor(categoria) : CATEGORY_COLORS[6];
 
   const act =
     safeStr(op?.activity ?? op?.Activity) || "—";
@@ -659,7 +675,8 @@ export function ItemOperacionDetalle({
             </Text>
           )}
 
-          {/* Categoría */}
+          {/* Categoría (se oculta si no hay nada que mostrar) */}
+          {!!categoria && (
           <View
             style={[
               local.categoryChip,
@@ -687,6 +704,7 @@ export function ItemOperacionDetalle({
               {stkNorm ? stk : categoria}
             </Text>
           </View>
+          )}
         </View>
       </View>
     </View>

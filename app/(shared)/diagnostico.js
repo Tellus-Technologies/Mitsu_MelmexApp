@@ -25,7 +25,14 @@ import {
   consultarBitacora,
   lineaBitacora,
 } from "../../src/offline/bitacora";
-import { getSapQueueDiagnostics } from "../../src/offline/sapQueue";
+import {
+  getSapQueueDiagnostics,
+  reintentarColaSap,
+  processSapQueue,
+} from "../../src/offline/sapQueue";
+import api from "../../src/services/api";
+import { outboxReintentarTodo, outboxResumen } from "../../src/offline/db";
+import { runOutboxSync } from "../../src/offline/syncEngine";
 import { ajustesDispositivo } from "../../src/offline/perfilDispositivo";
 import { useAuth } from "../../src/context/AuthContext";
 import { useSapEmployee } from "../../src/context/SapEmployeeContext";
@@ -285,7 +292,51 @@ export default function DiagnosticoScreen() {
   const [bitacora, setBitacora] = useState(null);
 
   // Sesión y permisos: qué usuario, qué puesto trae SAP y a qué vista lo manda la app
-  const { user: usuarioSesion } = useAuth();
+  const { user: usuarioSesion, ensureValidToken } = useAuth();
+  const [reintentando, setReintentando] = useState(false);
+
+  // Vuelve a mandar a SAP lo que quedó con error/bloqueado (p. ej. tras corregir customizing)
+  const reintentarEnvios = async () => {
+    try {
+      setReintentando(true);
+      const n = await reintentarColaSap();
+
+      // Segunda cola (avisos, causas, cartas guardadas sin internet)
+      let otros = [];
+      try {
+        await outboxReintentarTodo();
+        otros = await outboxResumen();
+      } catch {}
+
+      if (!n && !otros.length) {
+        Alert.alert("Cola SAP", "No hay envíos pendientes.");
+        return;
+      }
+      const r = n ? await processSapQueue({ ensureValidToken, apiInstance: api }) : null;
+      let restantesOtros = 0;
+      if (otros.length) {
+        try {
+          await runOutboxSync(api, { limit: 50 });
+          restantesOtros = (await outboxResumen()).length;
+        } catch {
+          restantesOtros = otros.length;
+        }
+      }
+      const pendientes = (r?.remaining ?? 0) + restantesOtros;
+      Alert.alert(
+        "Cola SAP",
+        !pendientes
+          ? "Todo se envió correctamente a SAP."
+          : `Enviados: ${(r?.processed ?? 0) + (otros.length - restantesOtros)}. Pendientes: ${pendientes}. Revisa los errores abajo.`,
+      );
+    } catch (e) {
+      Alert.alert("Cola SAP", e?.message || "No se pudo reintentar.");
+    } finally {
+      setReintentando(false);
+      cargarDiagnostico();
+      cargarBitacora();
+    }
+  };
   const { employee: empleadoSap, origenPerfil } = useSapEmployee() || {};
   const { mantenimientoRoute, permissions: permisos = [], moduleCodes = [], moduleError } = usePermissions();
   const sesionInfo = {
@@ -1262,6 +1313,22 @@ export default function DiagnosticoScreen() {
 
                 <Text style={styles.buttonText}>
                   {sharing ? "Preparando reporte..." : "Compartir reporte (incluye bitácora)"}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                activeOpacity={0.8}
+                onPress={reintentarEnvios}
+                disabled={testing || sharing || reintentando}
+              >
+                {reintentando ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Ionicons name="cloud-upload-outline" size={20} color="#fff" />
+                )}
+                <Text style={styles.buttonText}>
+                  {reintentando ? "Enviando a SAP..." : "Reintentar envíos a SAP"}
                 </Text>
               </TouchableOpacity>
 

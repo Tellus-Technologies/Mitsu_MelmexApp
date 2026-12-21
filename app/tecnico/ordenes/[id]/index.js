@@ -71,6 +71,9 @@ import ModalesDetalleOrden from "./secciones/ModalesDetalleOrden";
 import { ListaOperacionesAgrupadas } from "./secciones/ListaOperacionesDetalle";
 import PieDetalleOrden from "./secciones/PieDetalleOrden";
 import ConsumiblesFinalizacion from "./secciones/ConsumiblesFinalizacion";
+import ComponentesReparacion, {
+  componentesComoConsumibles,
+} from "./secciones/ComponentesReparacion";
 
 import {
   buildWorkOrderBulkId,
@@ -660,6 +663,11 @@ function buildSingleWorkOrderBulkPayload({
 
 
 /* ====================== Consumibles -> ConfirmationMaterialSet ====================== */
+// Clase y motivo de movimiento para el consumo de órdenes de reparación (SM05).
+// ⚠️ Activar SOLO cuando el OData ya tenga las propiedades Bwart y Grund en
+// ConfirmationMaterial (SEGW). Si se mandan antes, SAP rechaza toda la notificación.
+const ENVIAR_CLASE_MOVIMIENTO = false;
+const MOV_REPARACION = { Bwart: "Z61", Grund: "" }; // Grund: motivo según OMBS
 function toNum(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
@@ -694,12 +702,19 @@ function normalizeConsumiblesToMaterialSet(consumiblesRows, plantFallback) {
     if (!Unidad) continue;
     if (!Centro) continue;
 
-    out.push({
+    const row = {
       Material,
       Cantidad: String(CantidadRaw),
       Unidad,
       Centro,
-    });
+    };
+    if (ENVIAR_CLASE_MOVIMIENTO) {
+      const Bwart = String(r?.Bwart ?? "").trim();
+      const Grund = String(r?.Grund ?? "").trim();
+      if (Bwart) row.Bwart = Bwart;
+      if (Grund) row.Grund = Grund;
+    }
+    out.push(row);
   }
 
   return out;
@@ -1471,6 +1486,8 @@ export default function DetalleOrden() {
 
   const [notaTecnico, setNotaTecnico] = useState("");
   const [consumibles, setConsumibles] = useState([]);
+  // SM05: componentes planeados que el mecánico confirma como usados
+  const [componentesUsados, setComponentesUsados] = useState([]);
 
   const [startingOrder, setStartingOrder] = useState(false);
   const [orderStartedAtMs, setOrderStartedAtMs] = useState(null);
@@ -1563,6 +1580,26 @@ export default function DetalleOrden() {
 
   const canStartTimer =
     isOrderEnProceso && !isNoMant && !isOrderFinishedReal && !!checkinDone;
+
+  // Clases de orden que NO llevan "Crear aviso" (p. ej. SM05: la orden ya nace de un aviso / reparación)
+  const CLASES_SIN_AVISO = ["SM05"];
+  const ordenSinAviso = CLASES_SIN_AVISO.includes(
+    String(orden?.order_type || orden?.OrderType || orden?.Ordertype || "").trim().toUpperCase()
+  );
+  // Clases de orden correctivas: sus operaciones no traen ubicación ni categoría programada
+  const CLASES_CORRECTIVO = ["SM05"];
+  const esOrdenCorrectiva = CLASES_CORRECTIVO.includes(
+    String(orden?.order_type || orden?.OrderType || orden?.Ordertype || "").trim().toUpperCase()
+  );
+  // Lo que se consume en SAP: componentes usados (solo reparación) + consumibles extra
+  const consumiblesFinales = esOrdenCorrectiva
+    ? [...componentesComoConsumibles(componentesUsados), ...(consumibles || [])].map(
+        (r) => ({ ...MOV_REPARACION, ...r }),
+      )
+    : consumibles;
+  const textoConsumiblesObligatorios = esOrdenCorrectiva
+    ? "Marca al menos un componente usado o agrega un consumible"
+    : "Debes agregar al menos un consumible válido";
   const showRunningTimer = isOrderEnProceso && !!orderStartedAtMs;
   const showFrozenTimer = isPending0400 && orderElapsedMs != null;
 
@@ -2015,6 +2052,8 @@ export default function DetalleOrden() {
         }
         if (Array.isArray(pendingCached?.consumibles))
           setConsumibles(pendingCached.consumibles);
+        if (Array.isArray(pendingCached?.componentesUsados))
+          setComponentesUsados(pendingCached.componentesUsados);
         if (typeof pendingCached?.notaTecnico === "string")
           setNotaTecnico(pendingCached.notaTecnico || "");
         if (typeof pendingCached?.clienteNombre === "string")
@@ -2326,6 +2365,8 @@ export default function DetalleOrden() {
 
           if (Array.isArray(pending?.consumibles))
             setConsumibles(pending.consumibles);
+          if (Array.isArray(pending?.componentesUsados))
+            setComponentesUsados(pending.componentesUsados);
           if (typeof pending?.notaTecnico === "string")
             setNotaTecnico(pending.notaTecnico || "");
           if (typeof pending?.clienteNombre === "string")
@@ -2446,6 +2487,8 @@ export default function DetalleOrden() {
         }
         if (Array.isArray(pending?.consumibles))
           setConsumibles(pending.consumibles);
+        if (Array.isArray(pending?.componentesUsados))
+          setComponentesUsados(pending.componentesUsados);
         if (typeof pending?.notaTecnico === "string")
           setNotaTecnico(pending.notaTecnico || "");
         if (typeof pending?.clienteNombre === "string")
@@ -2728,11 +2771,11 @@ export default function DetalleOrden() {
       return;
     }
 
-    const consumiblesValidos = hasValidConsumibles(consumibles);
+    const consumiblesValidos = hasValidConsumibles(consumiblesFinales);
     if (!consumiblesValidos) {
       Alert.alert(
         "Consumibles obligatorios",
-        "Debes agregar al menos un consumible válido antes de guardar pendiente de firma.",
+        `${textoConsumiblesObligatorios} antes de guardar pendiente de firma.`,
       );
       return;
     }
@@ -2787,7 +2830,7 @@ export default function DetalleOrden() {
         selectedIds,
         startMs: orderStartedAtMs,
         finishMs,
-        consumiblesRows: consumibles,
+        consumiblesRows: consumiblesFinales,
         plantFallback,
         user: user, // 👈 CAMBIO: Pasamos el objeto 'user' completo
       });
@@ -2812,6 +2855,7 @@ export default function DetalleOrden() {
         confirmationsSent: false,
         confirmationsFinishMs: finishMs,
         consumibles: Array.isArray(consumibles) ? consumibles : [],
+        componentesUsados: Array.isArray(componentesUsados) ? componentesUsados : [],
         notaTecnico: String(notaTecnico || "").trim(),
         clienteNombre: String(clienteNombre || "").trim(),
         clienteCargo: String(clienteCargo || "").trim(),
@@ -3136,7 +3180,7 @@ export default function DetalleOrden() {
         avisoCliente: String(avisoCliente || "").trim(),
         notaTecnico: String(notaTecnico || "").trim(),
         coberturaTipo: coberturaTipo || orden?.cobertura_tipo || "SIN COBERTURA",
-        consumibles,
+        consumibles: consumiblesFinales,
         startMs: draftStartMs,
         finishMs: draftFinishMs,
         elapsedMs: draftElapsedMs,
@@ -3227,6 +3271,7 @@ export default function DetalleOrden() {
         : pendingAnterior?.selectedOperationsSnapshot || [],
       savedAt: Date.now(),
       consumibles: Array.isArray(consumibles) ? consumibles : [],
+      componentesUsados: Array.isArray(componentesUsados) ? componentesUsados : [],
       notaTecnico: String(notaTecnico || "").trim(),
       clienteNombre: String(clienteNombre || "").trim(),
       clienteCargo: String(clienteCargo || "").trim(),
@@ -3281,11 +3326,11 @@ export default function DetalleOrden() {
       return;
     }
 
-    const consumiblesValidos = hasValidConsumibles(consumibles);
+    const consumiblesValidos = hasValidConsumibles(consumiblesFinales);
     if (!consumiblesValidos) {
       Alert.alert(
         "Consumibles obligatorios",
-        "Debes agregar al menos un consumible válido antes de finalizar la orden.",
+        `${textoConsumiblesObligatorios} antes de finalizar la orden.`,
       );
       return;
     }
@@ -3371,7 +3416,7 @@ export default function DetalleOrden() {
           orden?.Plant || orden?.plant || orden?.centro || "",
         ).trim();
         const ConfirmationMaterialSet = normalizeConsumiblesToMaterialSet(
-          consumibles,
+          consumiblesFinales,
           plantFallback,
         );
 
@@ -3430,7 +3475,7 @@ export default function DetalleOrden() {
         avisoCliente: String(avisoCliente || "").trim(),
         notaTecnico: String(notaTecnico || "").trim(),
         coberturaTipo: coberturaTipo || orden?.cobertura_tipo || "SIN COBERTURA",
-        consumibles,
+        consumibles: consumiblesFinales,
         startMs: effectiveStartMs,
         finishMs,
         elapsedMs: elapsedNow,
@@ -3652,14 +3697,9 @@ export default function DetalleOrden() {
         await updateLocalOpsAsFinalizadas(orderId, selectedIds);
         await updateLocalOrderAsFinalizada0300(orderId, finishMs);
 
-        await enqueueSap({
-          type: "PENDIENTE_FIRMA_BULK_0300",
-          orderId: change0300BulkPayload.BulkId,
-          endpoint: workOrderBulkEndpoint,
-          payload: change0300BulkPayload,
-          dedupeKey: `PENDIENTE_FIRMA_BULK_0300:${change0300BulkPayload.BulkId}`,
-        });
-
+        // IMPORTANTE: primero la notificación (tiempos + consumibles) y DESPUÉS
+        // el estatus 0300 + PDF. Si la orden se cierra antes, SAP ya no
+        // permite notificarla y la notificación se pierde.
         if (!alreadySentConfirmations && confirmationPayload) {
           await enqueueSap({
             type: "CONFIRMATIONS",
@@ -3675,12 +3715,21 @@ export default function DetalleOrden() {
           );
         }
 
+        await enqueueSap({
+          type: "PENDIENTE_FIRMA_BULK_0300",
+          orderId: change0300BulkPayload.BulkId,
+          endpoint: workOrderBulkEndpoint,
+          payload: change0300BulkPayload,
+          dedupeKey: `PENDIENTE_FIRMA_BULK_0300:${change0300BulkPayload.BulkId}`,
+        });
+
         await clearOrderStart(orderId);
         setOrderStartedAtMs(null);
 
         await clearPendingSign(orderId);
         setCheckedMap({});
         setConsumibles([]);
+        setComponentesUsados([]);
         setNotaTecnico("");
         setFinalizeMode(false);
 
@@ -3713,9 +3762,9 @@ export default function DetalleOrden() {
 
 
                 Alert.alert(
-          isOnline ? "Finalizado" : "Finalizado (offline)",
+          isOnline ? "Guardada, enviando a SAP" : "Guardada sin internet",
           isOnline
-            ? "La orden quedó finalizada. El estatus 0300 y el PDF se están enviando a SAP en segundo plano."
+            ? "La orden se guardó en el teléfono y se está enviando a SAP (notificación, consumos, estatus y PDF). En la lista verás \"Enviando a SAP\" hasta que SAP la acepte; si algo falla aparecerá en rojo."
             : alreadySentConfirmations
               ? "Se encoló (Estatus 0300+PDF). Confirmaciones+consumibles ya se habían enviado en 0400."
               : "Se encoló: (Estatus 0300+PDF) + confirmaciones+consumibles.",
@@ -3783,6 +3832,7 @@ export default function DetalleOrden() {
       await clearPendingSign(orderId);
       setCheckedMap({});
       setConsumibles([]);
+      setComponentesUsados([]);
       setNotaTecnico("");
       setFinalizeMode(false);
 
@@ -4053,6 +4103,7 @@ export default function DetalleOrden() {
                 checkedMap={checkedMap}
                 setCheckedMap={setCheckedMap}
                 orderId={String(orden?.Orderid || id || "").trim()}
+                esCorrectivo={esOrdenCorrectiva}
               />
 
               {finalizeMode ? (
@@ -4088,6 +4139,16 @@ export default function DetalleOrden() {
                       backgroundColor: FIORI.surfaceAlt,
                     }}
                   />
+
+                  {esOrdenCorrectiva ? (
+                    <ComponentesReparacion
+                      orderId={String(orden?.Orderid || id || "").trim()}
+                      operaciones={orden?.operaciones}
+                      value={componentesUsados}
+                      onChange={setComponentesUsados}
+                      FIORI={FIORI}
+                    />
+                  ) : null}
 
                   <ConsumiblesFinalizacion
                     plant={String(
@@ -4125,7 +4186,7 @@ export default function DetalleOrden() {
       {/* FMS NUEVO - INICIO: botón Crear aviso reactivado.
           Solo aparece cuando la orden ya se puede trabajar: check-in hecho y TBM/KY
           registrado (estatus 0200 EN PROCESO), y no es Carta No Mantto ni está finalizada. */}
-      {canStartTimer && (
+      {canStartTimer && !ordenSinAviso && (
       <TouchableOpacity
         style={styles.fab}
         activeOpacity={0.85}

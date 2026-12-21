@@ -9,3 +9,8 @@ dist/
 .metro-health-check*
 .DS_Store
 Thumbs.db
+
+# Llaves de cuentas de servicio (Play)
+*play-publisher*.json
+google-service-account*.json
+_to_delete/

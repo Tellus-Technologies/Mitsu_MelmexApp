@@ -20,6 +20,7 @@ import Constants from "expo-constants";
 import { authGet, authSet, authDel } from "../offline/db";
 import { conRescateDeEspacio } from "../offline/limpiezaAlmacenamiento";
 import { setUsuarioBitacora, registrar as registrarBitacora, PASO } from "../offline/bitacora";
+import { recordarCuenta, leerCuentaRecordada } from "../auth/cuentaRecordada";
 
 // Escrituras de sesión con rescate: si el teléfono marca "almacenamiento lleno",
 // se libera caché reconstruible y se reintenta (así nunca hay que reinstalar).
@@ -437,6 +438,11 @@ export const AuthProvider = ({ children }) => {
 
       await authSetSeguro("local_session_until", String(localSessionUntil));
 
+      try {
+        const uj = (await authGet("user_json")) || (await AsyncStorage.getItem("user"));
+        if (uj) recordarCuenta({ user: JSON.parse(uj), refreshToken: null }); // solo renueva la vigencia
+      } catch {}
+
       return { ok: true, accessToken, expiresAt: expAt };
     } catch (e) {
       const definitivo = esRechazoDefinitivo(e);
@@ -759,7 +765,7 @@ export const AuthProvider = ({ children }) => {
 
     if (!online) {
       throw new Error(
-        "No hay conexión a internet. Para iniciar sesión con Microsoft necesitas internet. Si ya habías iniciado sesión antes, la app intentará entrar automáticamente en modo offline al abrirse."
+        "No hay conexión a internet. Para iniciar sesión con Microsoft necesitas internet. Si ya habías entrado antes en este teléfono, usa el botón \"Entrar sin internet\"."
       );
     }
 
@@ -1133,6 +1139,9 @@ export const AuthProvider = ({ children }) => {
       String(localSessionUntil)
     );
 
+    // Recordar esta cuenta para poder volver a entrar sin internet (30 días)
+    recordarCuenta({ user: finalUser, refreshToken });
+
     await scheduleRefresh();
 
     router.replace("/inicio");
@@ -1226,6 +1235,57 @@ export const AuthProvider = ({ children }) => {
     }
 
     return false;
+  };
+
+  /* =========================
+     ENTRAR CON LA CUENTA RECORDADA
+     (después de cerrar sesión, con o sin internet)
+     ========================= */
+  const entrarConCuentaRecordada = async () => {
+    const cuenta = await leerCuentaRecordada(); // pide Face ID / código si aplica
+    if (!cuenta?.user) throw new Error("No hay una cuenta guardada en este teléfono.");
+
+    const online = await isOnline();
+    const userJson = JSON.stringify(cuenta.user);
+    await AS_SESION.setItem("user", userJson);
+    await authSetSeguro("user_json", userJson);
+    if (cuenta.refreshToken) await authSetSeguro("refresh_token", cuenta.refreshToken);
+
+    if (online && !cuenta.refreshToken) {
+      // Con internet y sin token guardado: se usa el login normal de Microsoft
+      await clearSessionLocal({ preserveSso: true });
+      return loginSSO();
+    }
+
+    if (online && cuenta.refreshToken) {
+      const r = await refreshAccessToken();
+      if (r?.ok) {
+        setUser(cuenta.user);
+        setOfflineMode(false);
+        await scheduleRefresh();
+        registrarBitacora({ accion: "SESION", paso: PASO.INFO, mensaje: "Entrada con cuenta recordada (en línea)" });
+        router.replace("/inicio");
+        return { ok: true };
+      }
+      if (r?.definitivo) {
+        await clearSessionLocal({ preserveSso: true });
+        throw new Error("Tu sesión de Microsoft venció. Inicia sesión con Microsoft.");
+      }
+      // falla temporal: se entra en modo sin internet
+    }
+
+    if (Number(cuenta.validoHasta || 0) <= Date.now()) {
+      await clearSessionLocal({ preserveSso: true });
+      throw new Error("Pasaron más de 30 días sin validar la cuenta con internet. Conéctate e inicia sesión con Microsoft.");
+    }
+    const lsu = String(cuenta.validoHasta);
+    await AS_SESION.setItem("local_session_until", lsu);
+    await authSetSeguro("local_session_until", lsu);
+    setUser(cuenta.user);
+    setOfflineMode(true);
+    registrarBitacora({ accion: "SESION", paso: PASO.INFO, mensaje: "Entrada sin internet con cuenta recordada" });
+    router.replace("/inicio");
+    return { ok: true, offline: true };
   };
 
   /* =========================
@@ -1356,6 +1416,7 @@ export const AuthProvider = ({ children }) => {
         offlineMode,
         loginSSO,
         finishSSO,
+        entrarConCuentaRecordada,
         logout,
         ensureValidToken,
         refreshAccessToken,

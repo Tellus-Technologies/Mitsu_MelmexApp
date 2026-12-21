@@ -314,3 +314,42 @@ export async function cachePruneOlderThan(olderThanMs, keepPrefixes = []) {
   }
   return n;
 }
+
+/** Quita de la cola lo pendiente con esa llave (para reemplazarlo por una versión nueva) */
+export async function outboxRemovePendingByKey(dedupeKey) {
+  if (!dedupeKey) return;
+  await runAsync(`DELETE FROM outbox WHERE dedupe_key=? AND status IN ('pending','error');`, [dedupeKey]);
+}
+
+/** ¿Hay algo pendiente de enviar con esa llave? */
+export async function outboxHasPendingKey(dedupeKey) {
+  if (!dedupeKey) return false;
+  const row = await getFirstAsync(
+    `SELECT id FROM outbox WHERE dedupe_key=? AND status IN ('pending','error','sending') LIMIT 1;`,
+    [dedupeKey]
+  );
+  return !!row?.id;
+}
+
+/**
+ * Si la app se cerró a media transmisión, el registro se quedó en 'sending' y
+ * outboxList ya no lo vuelve a tomar (quedaba en el limbo). Lo regresa a 'pending'.
+ */
+export async function outboxResetSending() {
+  await runAsync(`UPDATE outbox SET status='pending' WHERE status='sending';`, []);
+}
+
+/** Resumen de lo que sigue en el outbox (para Diagnóstico) */
+export async function outboxResumen() {
+  const rows = await getAllAsync(
+    `SELECT id, type, dedupe_key, status, attempts, created_at, last_error FROM outbox
+     WHERE status IN ('pending','error','sending') ORDER BY created_at ASC;`,
+    []
+  );
+  return rows || [];
+}
+
+/** Pone en 0 los intentos para que se reintente todo lo que tuvo error */
+export async function outboxReintentarTodo() {
+  await runAsync(`UPDATE outbox SET status='pending', attempts=0 WHERE status IN ('error','sending');`, []);
+}

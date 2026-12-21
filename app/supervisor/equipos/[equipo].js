@@ -15,6 +15,7 @@ import { useLocalSearchParams, router } from "expo-router";
 import Header from "../../../src/components/Header";
 import api from "../../../src/services/api";
 import { useAuth } from "../../../src/context/AuthContext";
+import { cacheFresco, TTL } from "../../../src/offline/frescura";
 
 const BG = "#F7F7F7";
 const CARD = "#FFFFFF";
@@ -89,12 +90,34 @@ export default function EquipoDetailScreen() {
       const eqSafe = equipoId.replace(/'/g, "''");
       const filter = `Mail eq '${emailSafe}' and Equipo eq '${eqSafe}'`;
 
-      const resp = await api.get("/api/odata/ZSD_CATALOGOS_SRV/EquipmentByRespSet", {
-        params: { $filter: filter },
-      });
+      // 1) La lista de "Equipos a cargo" ya está en el teléfono: de ahí sale sin señal
+      let entity = null;
+      try {
+        const lista = await cacheFresco(
+          `equiposResp:${email}`,
+          TTL.CATALOGO,
+          async () =>
+            (
+              await api.get("/api/odata/ZSD_CATALOGOS_SRV/EquipmentByRespSet", {
+                params: { $filter: `Mail eq '${emailSafe}'` },
+              })
+            ).data,
+        );
+        entity =
+          odataResults(lista).find(
+            (x) => String(x?.Equipo ?? "").trim() === String(equipoId).trim(),
+          ) || null;
+      } catch (eLista) {
+        console.log("[EQUIPO] Lista en caché no disponible:", eLista?.message || eLista);
+      }
 
-      const results = odataResults(resp?.data);
-      const entity = results[0] || null;
+      // 2) Si no venía en la lista, se pregunta a SAP por ese equipo
+      if (!entity) {
+        const resp = await api.get("/api/odata/ZSD_CATALOGOS_SRV/EquipmentByRespSet", {
+          params: { $filter: filter },
+        });
+        entity = odataResults(resp?.data)[0] || null;
+      }
 
       if (!entity) {
         setRow(null);

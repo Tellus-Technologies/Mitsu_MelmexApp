@@ -31,6 +31,8 @@ import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildReporteAveriaMantenimientoHtml } from "../../../../src/services/templates/reporte_averia_mantenimiento/buildReporteAveriaMantenimientoHtml";
+import { useAutoguardadoAsyncStorage } from "../../../../src/hooks/useBorradorFormulario";
+import { getOrdenSap, getDireccionesOrden } from "../../../../src/services/ordenParaFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -400,6 +402,7 @@ export default function ReporteAveriaMantenimientoForm() {
 
   const tecnicoPrincipal = getUserName(user);
   const safeOrderId = safe(orderid && orderid !== "[orderid]" ? orderid : "");
+  const [draftListo, setDraftListo] = useState(false);
   const draftKey = useMemo(
     () => `reporte_averia_mantenimiento:${safeOrderId || "local"}`,
     [safeOrderId]
@@ -518,7 +521,7 @@ export default function ReporteAveriaMantenimientoForm() {
     if (!safeOrderId) return;
 
     try {
-      const resOrden = await api.get(`/api/ordenes/sap/${safeOrderId}`);
+      const resOrden = await getOrdenSap(safeOrderId);
       const orden = resOrden?.data || {};
 
       let razonSocial = safe(
@@ -531,9 +534,7 @@ export default function ReporteAveriaMantenimientoForm() {
       );
 
       try {
-        const resAddr = await api.get(
-          `/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet('${safeOrderId}')/ToAddresses`
-        );
+        const resAddr = await getDireccionesOrden(safeOrderId);
         const results = resAddr?.data?.d?.results || resAddr?.data?.results || [];
         const mapped = mapDireccion(results?.[1] || results?.[0]);
         if (mapped.razonSocial) razonSocial = mapped.razonSocial;
@@ -573,6 +574,7 @@ export default function ReporteAveriaMantenimientoForm() {
     (async () => {
       setLoading(true);
       const hadDraft = await loadDraft();
+      if (mounted) setDraftListo(true);
       if (!hadDraft) await cargarOrden();
       if (mounted) setLoading(false);
     })();
@@ -581,6 +583,9 @@ export default function ReporteAveriaMantenimientoForm() {
       mounted = false;
     };
   }, [loadDraft, cargarOrden]);
+
+  // Autoguardado: además del botón, cada cambio se guarda solo en el teléfono
+  useAutoguardadoAsyncStorage(draftKey, form, draftListo);
 
   const saveDraft = useCallback(async () => {
     try {

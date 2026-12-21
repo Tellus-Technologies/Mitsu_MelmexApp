@@ -29,6 +29,8 @@ import Header from "../../../../src/components/Header";
 import api from "../../../../src/services/api";
 import { useAuth } from "../../../../src/context/AuthContext";
 import { buildInspeccionAnualMantenimientoHtml } from "../../../../src/services/templates/inspeccion_anual_mantenimiento/buildInspeccionAnualMantenimientoHtml";
+import { useAutoguardadoAsyncStorage } from "../../../../src/hooks/useBorradorFormulario";
+import { getOrdenSap, getDireccionesOrden } from "../../../../src/services/ordenParaFormulario";
 
 const UI = {
   bg: "#F4F6F8",
@@ -521,6 +523,7 @@ export default function InspeccionAnualMantenimientoForm() {
   const { orderid } = useLocalSearchParams();
   const { user } = useAuth();
   const safeOrderId = safe(orderid || "SIN_ORDEN");
+  const [draftListo, setDraftListo] = useState(false);
   const draftKey = useMemo(() => `inspeccion_anual:${safeOrderId}`, [safeOrderId]);
   const tecnico = getUserName(user);
 
@@ -641,7 +644,7 @@ export default function InspeccionAnualMantenimientoForm() {
   }, [draftKey]);
 
   useEffect(() => {
-    loadDraft();
+    Promise.resolve(loadDraft()).finally(() => setDraftListo(true));
   }, [loadDraft]);
 
   useEffect(() => {
@@ -651,16 +654,14 @@ export default function InspeccionAnualMantenimientoForm() {
       if (!safeOrderId || safeOrderId === "SIN_ORDEN" || safeOrderId === "[orderid]") return;
       try {
         setLoading(true);
-        const res = await api.get(`/api/ordenes/sap/${safeOrderId}`);
+        const res = await getOrdenSap(safeOrderId);
         const orden = res?.data || {};
 
         let razon = safe(orden.razon_social || orden.cliente || orden.Name1 || "");
         let direccion = safe(orden.direccion || orden.address || "");
 
         try {
-          const addrRes = await api.get(
-            `/api/odata/ZCS_GET_WORKORDER_SRV/WorkOrderHeaderSet('${safeOrderId}')/ToAddresses`
-          );
+          const addrRes = await getDireccionesOrden(safeOrderId);
           const results = addrRes?.data?.d?.results || addrRes?.data?.results || [];
           const mapped = mapAddress(results?.[0]);
           if (mapped.razonSocial) razon = mapped.razonSocial;
@@ -692,6 +693,9 @@ export default function InspeccionAnualMantenimientoForm() {
       alive = false;
     };
   }, [safeOrderId]);
+
+  // Autoguardado: además del botón, cada cambio se guarda solo en el teléfono
+  useAutoguardadoAsyncStorage(draftKey, buildPayload(), draftListo);
 
   const saveDraft = async () => {
     try {
