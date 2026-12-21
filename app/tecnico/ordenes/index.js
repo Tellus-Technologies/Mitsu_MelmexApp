@@ -388,6 +388,11 @@ function fechaElegida(e, date) {
 const fechaValida = (d) =>
   d instanceof Date && !Number.isNaN(d.getTime()) && d.getFullYear() >= 2000 ? d : null;
 
+// PENDIENTE (definir con el usuario): aviso en la lista con las órdenes sin terminar
+// de meses anteriores. Oculto por ahora; la descarga de esas órdenes SÍ sigue activa
+// (no se ve, pero permite abrirlas sin señal).
+const MOSTRAR_AVISO_ABIERTAS_FUERA = false;
+
 // Accesos rápidos del selector de mes: anterior, actual y siguiente.
 // Cualquier otro mes se elige con "Ver otro mes…" (sólo consulta).
 function mesesNavegables(base = new Date()) {
@@ -3042,7 +3047,7 @@ const patchHistoricalStatus = (orderId, statusCode) => {
                 onEstado={setEstadoOffline}
                 onDescargar={() => refresh?.()}
               />
-              {(() => {
+              {MOSTRAR_AVISO_ABIERTAS_FUERA && (() => {
                 const visibles = new Set((ordenes || []).map((o) => String(o?.Orderid || "").replace(/^0+/, "")));
                 const otras = (abiertasFuera || []).filter(
                   (o) => !visibles.has(String(o?.Orderid || "").replace(/^0+/, "")),
