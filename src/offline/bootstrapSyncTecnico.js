@@ -402,6 +402,7 @@ function startDetailsPrefetch({
   ttlMs,
   reason,
   force = false,
+  abiertasFuera = [],
 }) {
   if (!Array.isArray(orderIds) || !orderIds.length) {
     return;
@@ -418,6 +419,7 @@ function startDetailsPrefetch({
     concurrency: 3,
     force,
     ttlMs,
+    abiertasFuera,
   })
     .then((result) => {
       console.log(
@@ -806,6 +808,8 @@ export async function bootstrapPrefetchOrdenesTecnico(
       });
     }
 
+    void precargarAbiertasFueraVentana(cleanEmail);
+
     return {
       ok: true,
       reason: "cache_fresh",
@@ -985,6 +989,8 @@ export async function bootstrapPrefetchOrdenesTecnico(
       });
     }
 
+    void precargarAbiertasFueraVentana(cleanEmail, { force });
+
     console.log(
       "[BOOTSTRAP TECNICO] Lista actualizada:",
       {
@@ -1058,3 +1064,109 @@ export async function bootstrapPrefetchOrdenesTecnico(
     };
   }
 }
+
+// FMS NUEVO - INICIO
+/* =========================================================================
+   ÓRDENES ABIERTAS DE OTROS PERIODOS
+   Una orden que el mecánico ya empezó (check-in 0100, en proceso 0200 o
+   pendiente de firma 0400) se guarda COMPLETA en el teléfono aunque sea de un
+   mes anterior. Así no se queda sin ella si pierde la señal.
+   - Una consulta ligera cada 12 h (sólo con señal), de los últimos 60 días.
+   - Máximo 30 órdenes. Las cerradas no se guardan (no se junta basura).
+   - La limpieza ya conserva estos detalles 30 días mientras sigan abiertas.
+   ========================================================================= */
+const ABIERTAS_DIAS_ATRAS = 60;
+const ABIERTAS_MAX = 30;
+const ABIERTAS_CADA_MS = 12 * 60 * 60 * 1000;
+const ABIERTAS_KEY = (email) => `ordenesTecnico:abiertasFuera:${email}`;
+const CODIGOS_ABIERTA = ["0100", "0200", "0400"];
+const PRIORIDAD_ESTATUS = ["0600", "0400", "0300", "0500", "0200", "0100"];
+
+function codigoEfectivo(o) {
+  const n = (v) => {
+    const t = String(v ?? "").trim();
+    return /^\d{1,4}$/.test(t) ? t.padStart(4, "0") : "";
+  };
+  const directo = n(o?.estatus_code);
+  if (directo) return directo;
+  const codigos = (String(o?.userstatus || "").match(/\d{1,4}/g) || []).map(n);
+  return PRIORIDAD_ESTATUS.find((c) => codigos.includes(c)) || "";
+}
+
+/** Lista ligera guardada de órdenes abiertas de otros periodos (para la pantalla) */
+export async function leerAbiertasFueraVentana(userEmail) {
+  try {
+    const raw = await AsyncStorage.getItem(ABIERTAS_KEY(String(userEmail || "").trim().toLowerCase()));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed?.data) ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+let abiertasEnCurso = null;
+
+export function precargarAbiertasFueraVentana(userEmail, { force = false } = {}) {
+  if (abiertasEnCurso) return abiertasEnCurso;
+  abiertasEnCurso = precargarAbiertasInterno(userEmail, { force }).finally(() => {
+    abiertasEnCurso = null;
+  });
+  return abiertasEnCurso;
+}
+
+async function precargarAbiertasInterno(userEmail, { force }) {
+  const email = String(userEmail || "").trim().toLowerCase();
+  if (!email) return { ok: false, reason: "missing_user" };
+
+  try {
+    const meta = await readSyncMeta(email);
+    // "Recargar" no consulta cada vez: como mínimo cada 30 min (protege a SAP con 500 usuarios)
+    const espera = force ? 30 * 60 * 1000 : ABIERTAS_CADA_MS;
+    if (Date.now() - Number(meta?.abiertasAt || 0) < espera) {
+      return { ok: true, reason: "reciente" };
+    }
+    if (!(await isOnline())) return { ok: false, reason: "offline" };
+
+    const ventana = buildOfflineWindow(new Date());
+    const fin = new Date(ventana.start);
+    fin.setDate(fin.getDate() - 1);
+    const inicio = new Date();
+    inicio.setHours(0, 0, 0, 0);
+    inicio.setDate(inicio.getDate() - ABIERTAS_DIAS_ATRAS);
+    if (fin < inicio) return { ok: true, reason: "sin_rango" };
+
+    const params = new URLSearchParams({ start: localYmd(inicio), end: localYmd(fin), mode: "range" });
+    const res = await api.get(`/api/ordenes/sap/list?${params.toString()}`, { timeout: RANGE_LIST_TIMEOUT_MS });
+    const filas = (Array.isArray(res?.data) ? res.data : []).map(normalizeOrdenFromList).filter(Boolean);
+
+    const conEstatus = await applyLocalStatuses(email, filas);
+    const abiertas = conEstatus
+      .filter((o) => !o?.isFinal && CODIGOS_ABIERTA.includes(codigoEfectivo(o)))
+      // Las más recientes primero
+      .sort((a, b) => String(b?.start_date || "").localeCompare(String(a?.start_date || "")))
+      .slice(0, ABIERTAS_MAX);
+
+    await AsyncStorage.setItem(
+      ABIERTAS_KEY(email),
+      JSON.stringify({ updatedAt: Date.now(), data: abiertas }),
+    ).catch(() => {});
+    await writeSyncMeta(email, { abiertasAt: Date.now() });
+
+    const ids = getOrderIds(abiertas);
+    console.log("[ABIERTAS FUERA] Órdenes abiertas de otros periodos:", ids);
+    if (ids.length) {
+      startDetailsPrefetch({
+        orderIds: ids,
+        statusByOrderId: buildStatusByOrderId(abiertas),
+        ttlMs: ORDENES_CACHE_TTL_MS,
+        reason: "abiertas_fuera_ventana",
+        abiertasFuera: ids,
+      });
+    }
+    return { ok: true, count: ids.length };
+  } catch (e) {
+    console.log("[ABIERTAS FUERA] No se pudieron consultar:", e?.message || e);
+    return { ok: false, reason: "error" };
+  }
+}
+// FMS NUEVO - FIN

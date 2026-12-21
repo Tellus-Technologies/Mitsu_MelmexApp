@@ -80,6 +80,33 @@ import { claseDeOrden } from "../../../src/utils/tipoOrden";
 import { recordarOrdenSeleccionada } from "../../../src/offline/ordenSeleccionada";
 import { Ionicons } from "@expo/vector-icons";
 import { estadoDeOrden, ESTADO_OFFLINE } from "../../../src/offline/estadoOffline";
+import { leerAbiertasFueraVentana } from "../../../src/offline/bootstrapSyncTecnico";
+import { cacheGet as kvGet, cacheSet as kvSet, cacheDelete as kvDelete } from "../../../src/offline/db";
+
+// Meses de consulta guardados en el teléfono: sólo la lista ligera, máximo 3 periodos
+const HIST_MAX_PERIODOS = 3;
+const HIST_KEY = (k) => `hist:ordenes:${k}`;
+const HIST_INDEX = (email) => `hist:ordenes:index:${email || "anon"}`;
+
+async function guardarHistorico(email, cacheKey, data) {
+  try {
+    await kvSet(HIST_KEY(cacheKey), { data, fetchedAt: Date.now() });
+    const idx = (await kvGet(HIST_INDEX(email)))?.value;
+    const lista = [cacheKey, ...(Array.isArray(idx) ? idx : []).filter((k) => k !== cacheKey)];
+    const sobran = lista.slice(HIST_MAX_PERIODOS);
+    await kvSet(HIST_INDEX(email), lista.slice(0, HIST_MAX_PERIODOS));
+    for (const k of sobran) await kvDelete(HIST_KEY(k)).catch(() => {});
+  } catch {}
+}
+
+async function leerHistorico(cacheKey) {
+  try {
+    const v = (await kvGet(HIST_KEY(cacheKey)))?.value;
+    return v && Array.isArray(v.data) ? v : null;
+  } catch {
+    return null;
+  }
+}
 // FMS NUEVO - FIN
 
 import { debugOfflineStorage } from "../../../src/utils/offlineDebug";
@@ -350,6 +377,20 @@ function extractCodes(raw) {
   return Array.from(new Set(codes));
 }
 
+// Navegación de periodos: sólo mes anterior, actual y siguiente.
+// Más atrás no le sirve al mecánico y sólo carga datos que no va a usar.
+function rangoNavegable(base = new Date()) {
+  const min = new Date(base.getFullYear(), base.getMonth() - 1, 1);
+  const max = new Date(base.getFullYear(), base.getMonth() + 2, 0);
+  return { min, max };
+}
+function mesesNavegables(base = new Date()) {
+  return [-1, 0, 1].map((d) => {
+    const f = new Date(base.getFullYear(), base.getMonth() + d, 1);
+    return { month: f.getMonth(), year: f.getFullYear(), delta: d };
+  });
+}
+
 const STATUS_META = {
   "0100": {
     label: "PENDIENTE",
@@ -607,6 +648,8 @@ export default function ListaOrdenesTecnico() {
   const [historicalOrdenes, setHistoricalOrdenes] = useState([]);
   // Qué órdenes mostradas ya se pueden abrir sin internet (lo llena PanelOffline)
   const [estadoOffline, setEstadoOffline] = useState(null);
+  // Órdenes que el mecánico ya empezó en meses anteriores (siempre guardadas en el teléfono)
+  const [abiertasFuera, setAbiertasFuera] = useState([]);
   // Filtro rápido por tipo de trabajo: todas / preventivo / reparación
   const [tipoFiltro, setTipoFiltro] = useState("todas");
   // Envíos a SAP pendientes / con error por orden (cola SAP)
@@ -1074,8 +1117,15 @@ export default function ListaOrdenesTecnico() {
       const isCurrent = () => reqId === historicalReqRef.current;
       const cacheKey = `${userEmail || "anon"}|${selectedRangeKey}`;
 
-      // 1) Pintar al instante lo que ya se consultó antes.
-      const hit = historicalMemoryCache.get(cacheKey);
+      // 1) Pintar al instante lo que ya se consultó antes (memoria o teléfono).
+      let hit = historicalMemoryCache.get(cacheKey);
+      if (!hit) {
+        hit = await leerHistorico(cacheKey);
+        if (hit) historicalMemoryCache.set(cacheKey, hit);
+      }
+
+      // Si el usuario ya cambió de periodo mientras se leía el teléfono, no se pinta nada
+      if (!isCurrent()) return { ok: true, source: "stale_ignored", data: [] };
 
       if (hit) {
         setHistoricalOrdenes(hit.data);
@@ -1149,6 +1199,7 @@ export default function ListaOrdenesTecnico() {
           data: patchedRemote,
           fetchedAt: Date.now(),
         });
+        void guardarHistorico(userEmail, cacheKey, patchedRemote);
 
         // Si el usuario ya cambió de periodo, se guarda en caché pero no se pinta.
         if (!isCurrent()) {
@@ -1258,6 +1309,18 @@ export default function ListaOrdenesTecnico() {
     selectedRangeIsCached,
   ]);
 
+  // Órdenes abiertas de otros meses: se releen al cambiar la lista
+  useEffect(() => {
+    let vivo = true;
+    if (!userEmail) return undefined;
+    leerAbiertasFueraVentana(userEmail).then((arr) => {
+      if (vivo) setAbiertasFuera(Array.isArray(arr) ? arr : []);
+    });
+    return () => {
+      vivo = false;
+    };
+  }, [userEmail, allOrdenes]);
+
   // catálogo una vez
   useEffect(() => {
     fetchStatusCatalog();
@@ -1351,6 +1414,17 @@ export default function ListaOrdenesTecnico() {
 
   const irADetalles = async (itemOrOrderId) => {
     let orderId = itemOrOrderId;
+
+    // Sin señal y la orden no está guardada: mensaje claro en vez de una pantalla vacía
+    const idTocado =
+      typeof itemOrOrderId === "object" && itemOrOrderId ? itemOrOrderId?.Orderid : itemOrOrderId;
+    if (!isOnline && estadoDeOrden(estadoOffline, idTocado) === ESTADO_OFFLINE.SIN) {
+      Alert.alert(
+        "Sin internet",
+        "Esta orden no está guardada en el teléfono. Ábrela cuando tengas señal.\n\nTus órdenes de estos días sí están guardadas.",
+      );
+      return;
+    }
 
     if (typeof itemOrOrderId === "object" && itemOrOrderId) {
       recordarOrdenSeleccionada(itemOrOrderId);
@@ -2361,6 +2435,10 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           // ¿Se puede abrir sin internet?
           const eo = estadoDeOrden(estadoOffline, item?.Orderid);
           if (!eo) return null;
+          // Mes de consulta con señal: la orden se abre normal, no se muestra nada.
+          // Sin señal sólo se avisa de las que NO se pueden abrir.
+          if (!selectedRangeIsCached && isOnline) return null;
+          if (!selectedRangeIsCached && eo !== ESTADO_OFFLINE.SIN) return null;
           const ok = eo === ESTADO_OFFLINE.COMPLETO;
           const parcial = eo === ESTADO_OFFLINE.PARCIAL;
           const c = ok ? "#067647" : parcial ? "#B54708" : "#98A2B3";
@@ -2368,7 +2446,7 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
               <Ionicons name={ok ? "cloud-done-outline" : parcial ? "cloud-download-outline" : "cloud-offline-outline"} size={15} color={c} />
               <Text style={{ fontSize: 12, color: c, fontWeight: "600" }}>
-                {ok ? "Disponible sin internet" : parcial ? "Descarga incompleta" : "Requiere internet para abrir"}
+                {ok ? "Disponible sin internet" : parcial ? "Descarga incompleta" : isOnline ? "Se descarga al abrirla" : "Sin internet: no se puede abrir"}
               </Text>
             </View>
           );
@@ -2652,6 +2730,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={dayRef ?? new Date()}
             mode="date"
+            minimumDate={rangoNavegable().min}
+            maximumDate={rangoNavegable().max}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               if (Platform.OS === "android") {
@@ -2669,6 +2749,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={weekStart ?? new Date()}
             mode="date"
+            minimumDate={rangoNavegable().min}
+            maximumDate={rangoNavegable().max}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               if (Platform.OS === "android") {
@@ -2690,7 +2772,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={weekEnd ?? weekStart ?? new Date()}
             mode="date"
-            minimumDate={weekStart ?? undefined}
+            minimumDate={weekStart ?? rangoNavegable().min}
+            maximumDate={rangoNavegable().max}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               if (Platform.OS === "android") {
@@ -2753,51 +2836,31 @@ const patchHistoricalStatus = (orderId, statusCode) => {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <TouchableOpacity
-                onPress={() =>
-                  setMonthYear((s) => ({ ...s, year: s.year - 1 }))
-                }
-              >
-                <Text style={styles.modalHeaderBtn}>{"‹"}</Text>
-              </TouchableOpacity>
+            <Text style={[styles.modalHeaderTitle, { textAlign: "center", marginBottom: 10 }]}>
+              Elige el mes
+            </Text>
 
-              <Text style={styles.modalHeaderTitle}>{monthYear.year}</Text>
-
-              <TouchableOpacity
-                onPress={() =>
-                  setMonthYear((s) => ({ ...s, year: s.year + 1 }))
-                }
-              >
-                <Text style={styles.modalHeaderBtn}>{"›"}</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.monthGrid}>
-              {MONTHS.map((m, idx) => {
-                const active = idx === monthYear.month && dateMode === "month";
-
-                return (
-                  <TouchableOpacity
-                    key={m}
-                    style={[styles.monthCell, active && styles.monthCellActive]}
-                    onPress={() => {
-                      setMonthYear({ month: idx, year: monthYear.year });
-                      setShowMonthModal(false);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.monthCellText,
-                        active && styles.monthCellTextActive,
-                      ]}
-                    >
-                      {m}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            {mesesNavegables().map((m) => {
+              const active =
+                m.month === monthYear.month && m.year === monthYear.year && dateMode === "month";
+              return (
+                <TouchableOpacity
+                  key={`${m.year}-${m.month}`}
+                  style={[styles.mesOpcion, active && styles.monthCellActive]}
+                  onPress={() => {
+                    setMonthYear({ month: m.month, year: m.year });
+                    setShowMonthModal(false);
+                  }}
+                >
+                  <Text style={[styles.mesOpcionTexto, active && styles.monthCellTextActive]}>
+                    {MONTHS[m.month]} {m.year}
+                  </Text>
+                  <Text style={[styles.mesOpcionSub, active && styles.monthCellTextActive]}>
+                    {m.delta === 0 ? "Este mes" : m.delta < 0 ? "Mes anterior" : "Mes siguiente"}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
 
             <TouchableOpacity
               style={styles.modalClose}
@@ -2922,6 +2985,41 @@ const patchHistoricalStatus = (orderId, statusCode) => {
                 onEstado={setEstadoOffline}
                 onDescargar={() => refresh?.()}
               />
+              {(() => {
+                const visibles = new Set((ordenes || []).map((o) => String(o?.Orderid || "").replace(/^0+/, "")));
+                const otras = (abiertasFuera || []).filter(
+                  (o) => !visibles.has(String(o?.Orderid || "").replace(/^0+/, "")),
+                );
+                if (!otras.length) return null;
+                return (
+                  <View style={styles.abiertasBox}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Ionicons name="alert-circle-outline" size={18} color="#B54708" />
+                      <Text style={styles.abiertasTitulo}>
+                        {otras.length === 1
+                          ? "Tienes 1 orden sin terminar de otro mes"
+                          : `Tienes ${otras.length} órdenes sin terminar de otros meses`}
+                      </Text>
+                    </View>
+                    {otras.slice(0, 5).map((o) => {
+                      const st = resolveUserstatus(o?.userstatus ?? "", statusCatalogMap, o);
+                      return (
+                        <Pressable
+                          key={String(o?.Orderid)}
+                          onPress={() => irADetalles(o)}
+                          style={styles.abiertasFila}
+                        >
+                          <Text style={styles.abiertasOrden}>#{String(o?.Orderid || "").replace(/^0+/, "")}</Text>
+                          <Text style={[styles.abiertasEstatus, { color: st?.color || "#B54708" }]} numberOfLines={1}>
+                            {st?.label || "ABIERTA"}
+                          </Text>
+                          <Ionicons name="chevron-forward" size={16} color="#98A2B3" />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                );
+              })()}
               {(ordenes || []).length > 0 && (
                 <FiltroTipoOrden
                   ordenes={ordenes || []}
@@ -3376,6 +3474,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
 
+  abiertasBox: {
+    marginHorizontal: 12,
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#FEDF89",
+    backgroundColor: "#FFFAEB",
+    gap: 6,
+  },
+  abiertasTitulo: { fontSize: 14, fontWeight: "800", color: "#93370D", flex: 1 },
+  abiertasFila: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#fff",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: "#FEF0C7",
+  },
+  abiertasOrden: { fontSize: 15, fontWeight: "800", color: "#101828" },
+  abiertasEstatus: { flex: 1, fontSize: 12.5, fontWeight: "800" },
+  mesOpcion: {
+    borderWidth: 1,
+    borderColor: "#D0D5DD",
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+    alignItems: "center",
+  },
+  mesOpcionTexto: { fontSize: 17, fontWeight: "800", color: "#101828" },
+  mesOpcionSub: { fontSize: 12.5, fontWeight: "600", color: "#667085", marginTop: 2 },
   monthGrid: {
     flexDirection: "row",
     flexWrap: "wrap",

@@ -692,7 +692,15 @@ async function runPrefetchOrdenesTecnicoDetalles({
   concurrency = 3,
   force = false,
   ttlMs = ORDENES_CACHE_TTL_MS,
+  abiertasFuera = [], // órdenes abiertas de otros periodos: se guardan aunque estén fuera de la ventana
 }) {
+  const fueraSet = new Set(
+    (Array.isArray(abiertasFuera) ? abiertasFuera : []).map((x) =>
+      String(x || "").trim().replace(/^0+(?=\d)/, ""),
+    ),
+  );
+  const esAbiertaFuera = (...ids) =>
+    ids.some((x) => fueraSet.has(String(x || "").trim().replace(/^0+(?=\d)/, "")));
   const requestedIds = [
     ...new Set(
       (
@@ -962,6 +970,7 @@ async function runPrefetchOrdenesTecnicoDetalles({
         };
 
         if (
+          !esAbiertaFuera(realOrderId, orderId) &&
           !shouldCacheDetailByOrder(
             orderForWindow,
             new Date(),
@@ -1175,7 +1184,9 @@ async function runPrefetchOrdenesTecnicoDetalles({
         const saved =
           await saveOrdenTecnicoDetail(
             realOrderId,
-            detail,
+            esAbiertaFuera(realOrderId, orderId)
+              ? { ...detail, _abiertaFueraVentana: true }
+              : detail,
           );
 
         console.log(
