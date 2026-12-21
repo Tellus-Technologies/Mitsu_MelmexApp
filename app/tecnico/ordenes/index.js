@@ -377,13 +377,8 @@ function extractCodes(raw) {
   return Array.from(new Set(codes));
 }
 
-// Navegación de periodos: sólo mes anterior, actual y siguiente.
-// Más atrás no le sirve al mecánico y sólo carga datos que no va a usar.
-function rangoNavegable(base = new Date()) {
-  const min = new Date(base.getFullYear(), base.getMonth() - 1, 1);
-  const max = new Date(base.getFullYear(), base.getMonth() + 2, 0);
-  return { min, max };
-}
+// Accesos rápidos del selector de mes: anterior, actual y siguiente.
+// Cualquier otro mes se elige con "Ver otro mes…" (sólo consulta).
 function mesesNavegables(base = new Date()) {
   return [-1, 0, 1].map((d) => {
     const f = new Date(base.getFullYear(), base.getMonth() + d, 1);
@@ -725,6 +720,7 @@ export default function ListaOrdenesTecnico() {
   });
 
   const [showMonthModal, setShowMonthModal] = useState(false);
+  const [verTodosMeses, setVerTodosMeses] = useState(false);
 
   // check-in modal + foto
   const [showCheckinModal, setShowCheckinModal] = useState(false);
@@ -2604,6 +2600,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             ]}
             onPress={() => {
               setDateMode("day");
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
               setShowDayPicker(true);
             }}
             activeOpacity={0.85}
@@ -2625,6 +2623,8 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             ]}
             onPress={() => {
               setDateMode("weekRange");
+              setShowDayPicker(false);
+              setShowWeekEndPicker(false);
               setShowWeekStartPicker(true);
             }}
             activeOpacity={0.85}
@@ -2730,17 +2730,13 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={dayRef ?? new Date()}
             mode="date"
-            minimumDate={rangoNavegable().min}
-            maximumDate={rangoNavegable().max}
+            locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android") {
-                setShowDayPicker(false);
-                if (e.type !== "set") return;
-              }
-
+              // Al elegir el día el calendario se cierra (antes en iPhone se quedaba abierto)
+              setShowDayPicker(false);
+              if (Platform.OS === "android" && e.type !== "set") return;
               if (date) setDayRef(date);
-              if (Platform.OS === "ios") setShowDayPicker(true);
             }}
           />
         )}
@@ -2749,21 +2745,18 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={weekStart ?? new Date()}
             mode="date"
-            minimumDate={rangoNavegable().min}
-            maximumDate={rangoNavegable().max}
+            locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android") {
-                setShowWeekStartPicker(false);
-                if (e.type !== "set") return;
-              }
-
+              setShowWeekStartPicker(false);
+              if (Platform.OS === "android" && e.type !== "set") return;
               if (date) {
+                // Semana en un toque: el fin se pone solo a 7 días (se puede cambiar con "Fin")
+                const fin = new Date(date);
+                fin.setDate(fin.getDate() + 6);
                 setWeekStart(date);
-                if (Platform.OS !== "ios") setShowWeekEndPicker(true);
+                setWeekEnd(fin);
               }
-
-              if (Platform.OS === "ios") setShowWeekStartPicker(true);
             }}
           />
         )}
@@ -2772,17 +2765,13 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <DateTimePicker
             value={weekEnd ?? weekStart ?? new Date()}
             mode="date"
-            minimumDate={weekStart ?? rangoNavegable().min}
-            maximumDate={rangoNavegable().max}
+            locale="es-MX"
+            minimumDate={weekStart ?? undefined}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android") {
-                setShowWeekEndPicker(false);
-                if (e.type !== "set") return;
-              }
-
+              setShowWeekEndPicker(false);
+              if (Platform.OS === "android" && e.type !== "set") return;
               if (date) setWeekEnd(date);
-              if (Platform.OS === "ios") setShowWeekEndPicker(true);
             }}
           />
         )}
@@ -2791,7 +2780,10 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           <View style={styles.rangeButtonsRow}>
             <TouchableOpacity
               style={[styles.smallBtn, { backgroundColor: FIORI.cardSubtle }]}
-              onPress={() => setShowWeekStartPicker(true)}
+              onPress={() => {
+                setShowWeekEndPicker(false);
+                setShowWeekStartPicker(true);
+              }}
             >
               <Text style={styles.smallBtnText}>
                 Inicio: {weekStart ? weekStart.toLocaleDateString() : "—"}
@@ -2800,7 +2792,10 @@ const patchHistoricalStatus = (orderId, statusCode) => {
 
             <TouchableOpacity
               style={[styles.smallBtn, { backgroundColor: FIORI.cardSubtle }]}
-              onPress={() => setShowWeekEndPicker(true)}
+              onPress={() => {
+                setShowWeekStartPicker(false);
+                setShowWeekEndPicker(true);
+              }}
             >
               <Text style={styles.smallBtnText}>
                 Fin: {weekEnd ? weekEnd.toLocaleDateString() : "—"}
@@ -2832,39 +2827,87 @@ const patchHistoricalStatus = (orderId, statusCode) => {
         visible={showMonthModal}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowMonthModal(false)}
+        onRequestClose={() => {
+          setVerTodosMeses(false);
+          setShowMonthModal(false);
+        }}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={[styles.modalHeaderTitle, { textAlign: "center", marginBottom: 10 }]}>
-              Elige el mes
-            </Text>
+            {!verTodosMeses ? (
+              <>
+                <Text style={[styles.modalHeaderTitle, { textAlign: "center", marginBottom: 10 }]}>
+                  Elige el mes
+                </Text>
 
-            {mesesNavegables().map((m) => {
-              const active =
-                m.month === monthYear.month && m.year === monthYear.year && dateMode === "month";
-              return (
-                <TouchableOpacity
-                  key={`${m.year}-${m.month}`}
-                  style={[styles.mesOpcion, active && styles.monthCellActive]}
-                  onPress={() => {
-                    setMonthYear({ month: m.month, year: m.year });
-                    setShowMonthModal(false);
-                  }}
-                >
-                  <Text style={[styles.mesOpcionTexto, active && styles.monthCellTextActive]}>
-                    {MONTHS[m.month]} {m.year}
-                  </Text>
-                  <Text style={[styles.mesOpcionSub, active && styles.monthCellTextActive]}>
-                    {m.delta === 0 ? "Este mes" : m.delta < 0 ? "Mes anterior" : "Mes siguiente"}
-                  </Text>
+                {mesesNavegables().map((m) => {
+                  const active =
+                    m.month === monthYear.month && m.year === monthYear.year && dateMode === "month";
+                  return (
+                    <TouchableOpacity
+                      key={`${m.year}-${m.month}`}
+                      style={[styles.mesOpcion, active && styles.monthCellActive]}
+                      onPress={() => {
+                        setMonthYear({ month: m.month, year: m.year });
+                        setShowMonthModal(false);
+                      }}
+                    >
+                      <Text style={[styles.mesOpcionTexto, active && styles.monthCellTextActive]}>
+                        {MONTHS[m.month]} {m.year}
+                      </Text>
+                      <Text style={[styles.mesOpcionSub, active && styles.monthCellTextActive]}>
+                        {m.delta === 0 ? "Este mes" : m.delta < 0 ? "Mes anterior" : "Mes siguiente"}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <TouchableOpacity onPress={() => setVerTodosMeses(true)} style={styles.otroMesBtn}>
+                  <Ionicons name="calendar-outline" size={16} color={FIORI.accent} />
+                  <Text style={styles.otroMesTxt}>Ver otro mes…</Text>
                 </TouchableOpacity>
-              );
-            })}
+              </>
+            ) : (
+              <>
+                <View style={styles.modalHeader}>
+                  <TouchableOpacity onPress={() => setMonthYear((s2) => ({ ...s2, year: s2.year - 1 }))}>
+                    <Text style={styles.modalHeaderBtn}>{"‹"}</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.modalHeaderTitle}>{monthYear.year}</Text>
+                  <TouchableOpacity onPress={() => setMonthYear((s2) => ({ ...s2, year: s2.year + 1 }))}>
+                    <Text style={styles.modalHeaderBtn}>{"›"}</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.monthGrid}>
+                  {MONTHS.map((m, idx) => {
+                    const active = idx === monthYear.month && dateMode === "month";
+                    return (
+                      <TouchableOpacity
+                        key={m}
+                        style={[styles.monthCell, active && styles.monthCellActive]}
+                        onPress={() => {
+                          setMonthYear({ month: idx, year: monthYear.year });
+                          setVerTodosMeses(false);
+                          setShowMonthModal(false);
+                        }}
+                      >
+                        <Text style={[styles.monthCellText, active && styles.monthCellTextActive]}>{m}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.otroMesNota}>Los meses fuera de tu periodo son sólo de consulta: necesitan internet.</Text>
+              </>
+            )}
 
             <TouchableOpacity
               style={styles.modalClose}
-              onPress={() => setShowMonthModal(false)}
+              onPress={() => {
+                setVerTodosMeses(false);
+                setShowMonthModal(false);
+              }}
             >
               <Text style={styles.modalCloseText}>Cerrar</Text>
             </TouchableOpacity>
@@ -3507,6 +3550,15 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     alignItems: "center",
   },
+  otroMesBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+  },
+  otroMesTxt: { fontSize: 15, fontWeight: "700", color: FIORI.accent },
+  otroMesNota: { fontSize: 12, color: "#667085", textAlign: "center", marginTop: 8 },
   mesOpcionTexto: { fontSize: 17, fontWeight: "800", color: "#101828" },
   mesOpcionSub: { fontSize: 12.5, fontWeight: "600", color: "#667085", marginTop: 2 },
   monthGrid: {
