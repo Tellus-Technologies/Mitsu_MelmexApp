@@ -377,6 +377,17 @@ function extractCodes(raw) {
   return Array.from(new Set(codes));
 }
 
+// El calendario a veces avisa al cerrarse con una fecha vacía (= 31/12/1969).
+// Sólo cuenta cuando el usuario de verdad tocó un día.
+function fechaElegida(e, date) {
+  if (e?.type && e.type !== "set") return false;
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return false;
+  return date.getFullYear() >= 2000;
+}
+
+const fechaValida = (d) =>
+  d instanceof Date && !Number.isNaN(d.getTime()) && d.getFullYear() >= 2000 ? d : null;
+
 // Accesos rápidos del selector de mes: anterior, actual y siguiente.
 // Cualquier otro mes se elige con "Ver otro mes…" (sólo consulta).
 function mesesNavegables(base = new Date()) {
@@ -2646,6 +2657,9 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             ]}
             onPress={() => {
               setDateMode("month");
+              setShowDayPicker(false);
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
               setShowMonthModal(true);
             }}
             activeOpacity={0.85}
@@ -2726,31 +2740,31 @@ const patchHistoricalStatus = (orderId, statusCode) => {
         </>
         )}
 
-        {showDayPicker && (
+        {showDayPicker && dateMode === "day" && (
           <DateTimePicker
-            value={dayRef ?? new Date()}
+            value={fechaValida(dayRef) || new Date()}
             mode="date"
             locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               // Al elegir el día el calendario se cierra (antes en iPhone se quedaba abierto)
               setShowDayPicker(false);
-              if (Platform.OS === "android" && e.type !== "set") return;
-              if (date) setDayRef(date);
+              if (!fechaElegida(e, date)) return;
+              setDayRef(date);
             }}
           />
         )}
 
-        {showWeekStartPicker && (
+        {showWeekStartPicker && dateMode === "weekRange" && (
           <DateTimePicker
-            value={weekStart ?? new Date()}
+            value={fechaValida(weekStart) || new Date()}
             mode="date"
             locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               setShowWeekStartPicker(false);
-              if (Platform.OS === "android" && e.type !== "set") return;
-              if (date) {
+              if (!fechaElegida(e, date)) return;
+              {
                 // Semana en un toque: el fin se pone solo a 7 días (se puede cambiar con "Fin")
                 const fin = new Date(date);
                 fin.setDate(fin.getDate() + 6);
@@ -2761,17 +2775,17 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           />
         )}
 
-        {showWeekEndPicker && (
+        {showWeekEndPicker && dateMode === "weekRange" && (
           <DateTimePicker
-            value={weekEnd ?? weekStart ?? new Date()}
+            value={fechaValida(weekEnd) || fechaValida(weekStart) || new Date()}
             mode="date"
             locale="es-MX"
-            minimumDate={weekStart ?? undefined}
+            minimumDate={fechaValida(weekStart) || undefined}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
               setShowWeekEndPicker(false);
-              if (Platform.OS === "android" && e.type !== "set") return;
-              if (date) setWeekEnd(date);
+              if (!fechaElegida(e, date)) return;
+              setWeekEnd(date);
             }}
           />
         )}
