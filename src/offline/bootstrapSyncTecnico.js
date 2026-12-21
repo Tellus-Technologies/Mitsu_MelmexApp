@@ -685,6 +685,7 @@ export async function bootstrapPrefetchOrdenesTecnico(
     force = false,
     prefetchDetails = true,
     ttlMs = ORDENES_CACHE_TTL_MS,
+    sinRetraso = false, // interno: la corrida diferida ya esperó su turno
   } = {},
 ) {
   const cleanEmail = String(userEmail || "")
@@ -790,25 +791,21 @@ export async function bootstrapPrefetchOrdenesTecnico(
     const detailOrderIds = getDetailPrefetchOrderIds(currentData);
     const statusByOrderId = buildStatusByOrderId(currentData);
 
-       if (prefetchDetails) {
-      startDetailsPrefetch({
-        orderIds: detailOrderIds,
-        statusByOrderId,
-        ttlMs,
-        reason: "sap_updated",
-        // FMS ELIMINADO - INICIO
-        // force,
-        // FMS ELIMINADO - FIN
-        // FMS NUEVO - INICIO
-        // Recargar actualiza la lista y lo de hoy (fase 1). El resto de los
-        // detalles se renueva por vigencia (1 h); su estatus ya se corrige
-        // con la lista. Así no se repiten 120+ peticiones por cada Recargar.
-        force: false,
-        // FMS NUEVO - FIN
-      });
-    }
-
-    void precargarAbiertasFueraVentana(cleanEmail);
+    // Lo de HOY ya quedó listo arriba. Lo pesado (detalles del periodo y
+    // abiertas de otros meses) va en el turno de este teléfono.
+    // Recargar NO fuerza detalles: se renuevan por vigencia (1 h).
+    enSuTurno(cleanEmail, sinRetraso || !cachedData.length, "detalles_periodo", () => {
+      if (prefetchDetails) {
+        startDetailsPrefetch({
+          orderIds: detailOrderIds,
+          statusByOrderId,
+          ttlMs,
+          reason: "sap_updated",
+          force: false,
+        });
+      }
+      void precargarAbiertasFueraVentana(cleanEmail);
+    });
 
     return {
       ok: true,
@@ -861,6 +858,34 @@ export async function bootstrapPrefetchOrdenesTecnico(
 
     // FMS NUEVO - INICIO
   // Fase 1: hoy primero (espera la lista y hasta 45 s de detalle).
+  // Lista vencida pero ya hay algo guardado y no es "Recargar":
+  // HOY se actualiza al instante y el periodo completo se consulta en el turno
+  // de este teléfono (reparte la carga de 500 teléfonos en ~10 min).
+  if (!force && !sinRetraso && cachedData.length) {
+    const hoy = await refreshTodayPhase(cleanEmail, { force: false, waitDetails: true });
+    const datosHoy = hoy?.ok
+      ? await applyLocalStatuses(cleanEmail, mergeTodayFirst(cachedData, hoy))
+      : cachedData;
+
+    enSuTurno(cleanEmail, false, "periodo_completo", () =>
+      bootstrapPrefetchOrdenesTecnico(cleanEmail, { prefetchDetails, ttlMs, sinRetraso: true }),
+    );
+
+    return {
+      ok: true,
+      reason: "periodo_diferido",
+      source: "cache",
+      updatedAt: cached?.updatedAt || null,
+      count: datosHoy.length,
+      data: datosHoy,
+      orderIds: getOrderIds(datosHoy),
+      window: cached?.window || null,
+    };
+  }
+
+  // "Recargar": lo que estaba esperando turno ya no hace falta
+  if (force) cancelarTurnosPendientes();
+
   const todayPhase = await refreshTodayPhase(cleanEmail, {
     force,
     waitDetails: true,
@@ -1168,5 +1193,59 @@ async function precargarAbiertasInterno(userEmail, { force }) {
     console.log("[ABIERTAS FUERA] No se pudieron consultar:", e?.message || e);
     return { ok: false, reason: "error" };
   }
+}
+// FMS NUEVO - FIN
+
+
+// FMS NUEVO - INICIO
+/* =========================================================================
+   TURNO POR TELÉFONO (reparto de carga)
+   Cada teléfono tiene un retraso fijo de 0 a 10 min que sale de su correo:
+   siempre el mismo para el mismo mecánico. Así 500 teléfonos que abren la app
+   a la misma hora llegan a SAP repartidos (~50 por minuto) y no todos juntos.
+   Sin retraso: primera vez (nada guardado), botón "Recargar" o corrida que
+   ya esperó su turno.
+   ========================================================================= */
+const TURNO_MAX_MS = 10 * 60 * 1000;
+const turnosPendientes = new Map(); // etiqueta -> timer
+
+export function retrasoDeTurnoMs(email) {
+  const t = String(email || "").trim().toLowerCase();
+  let h = 2166136261; // FNV-1a: mismo correo -> mismo número
+  for (let i = 0; i < t.length; i += 1) {
+    h ^= t.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % TURNO_MAX_MS;
+}
+
+function enSuTurno(email, inmediato, etiqueta, tarea) {
+  const ejecutar = () => {
+    turnosPendientes.delete(etiqueta);
+    try {
+      const r = tarea();
+      if (r && typeof r.catch === "function") r.catch(() => {});
+    } catch (e) {
+      console.log(`[TURNO] ${etiqueta} falló:`, e?.message || e);
+    }
+  };
+
+  if (inmediato) {
+    ejecutar();
+    return;
+  }
+
+  // Si ya hay uno programado no se agenda otro (abrir y cerrar la pantalla no los acumula)
+  if (turnosPendientes.has(etiqueta)) return;
+
+  const ms = retrasoDeTurnoMs(email);
+  console.log(`[TURNO] ${etiqueta} en ${Math.round(ms / 1000)} s`);
+  turnosPendientes.set(etiqueta, setTimeout(ejecutar, ms));
+}
+
+/** "Recargar": cancela los turnos en espera (la recarga manual hace todo ya) */
+export function cancelarTurnosPendientes() {
+  turnosPendientes.forEach((t) => clearTimeout(t));
+  turnosPendientes.clear();
 }
 // FMS NUEVO - FIN
