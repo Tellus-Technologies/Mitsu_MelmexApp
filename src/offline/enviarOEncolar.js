@@ -14,6 +14,7 @@ import api from "../services/api";
 import { upsertSapQueueItem, processSapQueue } from "./sapQueue";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import { invalidarTodo } from "./frescura";
+import { evaluarPrecondicion } from "./precondiciones";
 
 async function hayRed() {
   try {
@@ -70,6 +71,7 @@ export async function enviarOEncolar({
   validarReturn = true,
   dependeDe, // dedupeKey del paso anterior: espera a que ése pase
   validarSapOk = false, // backend propio que responde { sap: { ok } }
+  precondicion, // ver src/offline/precondiciones.js: se revisa antes de enviar
 }) {
   const orden = String(orderId || "").trim();
   const llave = dedupeKey || `${type}:${orden}`;
@@ -91,6 +93,7 @@ export async function enviarOEncolar({
       modulo: "MANTENIMIENTO",
       dependeDe,
       validarSapOk,
+      precondicion,
     });
     console.log(`[ENVIO] ${type} ${orden} en cola (${motivo})`);
     // Si hay señal, que intente de una vez en segundo plano
@@ -102,6 +105,24 @@ export async function enviarOEncolar({
 
   if (soloCola) return encolar("paso anterior en cola");
   if (!(await hayRed())) return encolar("sin internet");
+
+  // Validar antes de actuar: releer la orden. Sin señal para revisar -> a la cola
+  // (la cola la revisa antes de enviarla).
+  if (precondicion) {
+    let motivo = null;
+    try {
+      motivo = await evaluarPrecondicion(api, precondicion);
+    } catch (e) {
+      if (esFallaDeRed(e)) return encolar("no se pudo revisar la orden");
+    }
+    if (motivo) {
+      registrarBitacora({ accion: type, paso: PASO.SAP_ERROR, orden, ref: llave, mensaje: motivo });
+      const e = new Error(motivo);
+      e.rechazoSap = true;
+      e.ordenCambio = true;
+      throw e;
+    }
+  }
 
   try {
     const m = String(method || "POST").toLowerCase();

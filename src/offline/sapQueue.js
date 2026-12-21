@@ -5,6 +5,7 @@ import NetInfo from "@react-native-community/netinfo";
 import * as FileSystem from "expo-file-system/legacy";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
 import { despertarLatido } from "./latido";
+import { evaluarPrecondicion } from "./precondiciones";
 
 // Nombre legible de la acción para la bitácora
 function accionBitacora(item) {
@@ -908,6 +909,7 @@ async function upsertSapQueueItemInterno({
   modulo,
   dependeDe,
   validarSapOk = false,
+  precondicion,
 }) {
   const orderIdNorm = safeStr(orderId);
   const finalKey =
@@ -949,6 +951,7 @@ async function upsertSapQueueItemInterno({
       ...(modulo ? { modulo: safeStr(modulo) } : {}),
       ...(dependeDe ? { dependeDe: safeStr(dependeDe) } : {}),
       ...(validarSapOk ? { validarSapOk: true } : {}),
+      ...(precondicion ? { precondicion } : {}),
     };
 
     if (item.dedupeKey) {
@@ -1531,6 +1534,25 @@ async function processSapQueueOnce({
     }
 
     try {
+      // Validar antes de actuar: si la orden cambió en SAP (otra persona la
+      // cerró, la reprogramó…), NO se envía; queda bloqueado con el motivo.
+      if (item?.precondicion) {
+        const motivo = await evaluarPrecondicion(apiInstance, item.precondicion);
+        if (motivo) {
+          registrarBitacora({
+            accion: accionBitacora(item),
+            paso: PASO.BLOQUEADO,
+            orden: item?.orderId,
+            ref: refBitacora(item),
+            mensaje: motivo,
+          });
+          keep.push(makeBlockedQueueItem(item, motivo, { tries }));
+          if (esNotificacion(item)) notificacionesPendientes.push(item);
+          blocked++;
+          continue;
+        }
+      }
+
       /*
        * Items nuevos:
        * marcador local -> Base64 sólo en memoria.

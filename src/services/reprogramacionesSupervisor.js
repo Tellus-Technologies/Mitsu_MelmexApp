@@ -4,6 +4,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { cacheGet, cacheSet } from "../offline/db";
 import { isOnline } from "../offline/net";
 import { fetchMecanicosSupervisor } from "./catalogosSupervisor";
+import { evaluarPrecondicion } from "../offline/precondiciones";
+import { despertarLatido } from "../offline/latido";
 
 /* ======================
    Keys de cache (locales)
@@ -258,6 +260,7 @@ async function outboxEnqueue(userKey, item) {
   const arr = await outboxRead(userKey);
   arr.push(item);
   await outboxWrite(userKey, arr);
+  despertarLatido("sap");
   return item.id;
 }
 
@@ -406,6 +409,23 @@ export async function rescheduleWorkorders({ supervisorEmail, items }) {
 
   const endpoint = "/api/odata/ZCS_RESCHEDULE_WORKORDER_SRV/WorkOrderHeaderSet";
 
+  // Validar antes de actuar: que ninguna orden se haya cerrado mientras tanto
+  if (online) {
+    try {
+      const motivo = await evaluarPrecondicion(api, {
+        tipo: "ordenAbierta",
+        orderId: items.map((it) => safeStr(it.orderId)),
+      });
+      if (motivo) {
+        return { ok: false, mode: "online", reason: "orden_cambio", error: motivo };
+      }
+    } catch {
+      // Sin señal para revisar: se guarda en la cola (se revisa antes de enviar)
+    }
+  }
+
+  let enviarALaCola = !online;
+
   if (online) {
     try {
       const token = await getToken();
@@ -466,33 +486,42 @@ export async function rescheduleWorkorders({ supervisorEmail, items }) {
         sapMessages: messages,
       };
     } catch (e) {
-      const errMsg =
-        e?.response?.data?.error?.message?.value ||
-        e?.response?.data?.message ||
-        e?.message ||
-        String(e);
+      // Se cayó la señal a medio envío (sin respuesta, timeout, 502/503/504):
+      // no se pierde, se guarda en la cola del teléfono.
+      const st = Number(e?.response?.status || 0);
+      if (!e?.response || [408, 429, 502, 503, 504].includes(st)) {
+        enviarALaCola = true;
+      } else {
+        const errMsg =
+          e?.response?.data?.error?.message?.value ||
+          e?.response?.data?.message ||
+          e?.message ||
+          String(e);
 
-      let mapObj = await readStatusMap(userKey);
+        let mapObj = await readStatusMap(userKey);
 
-      for (const it of items) {
-        mapObj = setOrderStatus(mapObj, it.orderId, {
-          state: "error",
-          startYmd: it.startYmd,
-          endYmd: it.endYmd,
-          updatedAt: Date.now(),
-          lastError: errMsg,
-        });
+        for (const it of items) {
+          mapObj = setOrderStatus(mapObj, it.orderId, {
+            state: "error",
+            startYmd: it.startYmd,
+            endYmd: it.endYmd,
+            updatedAt: Date.now(),
+            lastError: errMsg,
+          });
+        }
+
+        await writeStatusMap(userKey, mapObj);
+
+        return {
+          ok: false,
+          mode: "online",
+          error: errMsg,
+        };
       }
-
-      await writeStatusMap(userKey, mapObj);
-
-      return {
-        ok: false,
-        mode: "online",
-        error: errMsg,
-      };
     }
   }
+
+  if (!enviarALaCola) return { ok: false, mode: "online", error: "No se pudo enviar." };
 
   const outboxItem = {
     id: makeId(),
@@ -757,7 +786,35 @@ export async function syncReprogramacionesOutboxCache() {
       continue;
     }
 
-    const itemsSet = item?.body?.WorkOrderItemsSet || [];
+    let itemsSet = item?.body?.WorkOrderItemsSet || [];
+
+    // Validar antes de actuar: las órdenes que ya se cerraron se quitan del paquete
+    try {
+      const cerradas = [];
+      for (const it of itemsSet) {
+        const oid = safeStr(it?.OrderId);
+        const motivo = oid
+          ? await evaluarPrecondicion(api, { tipo: "ordenAbierta", orderId: oid })
+          : null;
+        if (motivo) {
+          cerradas.push(oid);
+          statusMap = setOrderStatus(statusMap, oid, {
+            state: "error",
+            updatedAt: Date.now(),
+            lastError: motivo,
+          });
+        }
+      }
+      if (cerradas.length) {
+        itemsSet = itemsSet.filter((it) => !cerradas.includes(safeStr(it?.OrderId)));
+        item.body = { ...item.body, WorkOrderItemsSet: itemsSet };
+      }
+      if (!itemsSet.length) continue; // ya no queda nada que reprogramar
+    } catch {
+      // Sin señal para revisar: se deja en cola para la próxima
+      remaining.push(item);
+      continue;
+    }
 
     try {
       processed++;
@@ -825,14 +882,16 @@ export async function syncReprogramacionesOutboxCache() {
         e?.message ||
         "sync_failed";
 
+      // Sin respuesta (señal) sigue "pendiente"; con respuesta del servidor es error
+      const sinRespuesta = !e?.response;
       for (const it of itemsSet) {
         const orderId = safeStr(it?.OrderId);
         if (!orderId) continue;
 
         statusMap = setOrderStatus(statusMap, orderId, {
-          state: "error",
+          state: sinRespuesta ? "pending" : "error",
           updatedAt: Date.now(),
-          lastError: errMsg,
+          lastError: sinRespuesta ? "Esperando señal para enviar" : errMsg,
         });
       }
 
@@ -853,4 +912,15 @@ export async function syncReprogramacionesOutboxCache() {
     failed,
     remaining: remaining.length,
   };
+}
+
+/** ¿Quedan reprogramaciones en la cola del teléfono? (para el latido de envíos) */
+export async function hayReprogramacionesPendientes() {
+  try {
+    const userKey = await getUserKeyFromStorage();
+    const queue = await outboxRead(userKey);
+    return queue.some((i) => i?.status === "queued");
+  } catch {
+    return false;
+  }
 }

@@ -891,6 +891,7 @@ export default function DetallesNoMantenimiento() {
         endpoint: `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
         payload,
         dedupeKey: LLAVE_PDF(id),
+        precondicion: { tipo: "ordenEnEstatus", orderId: String(id), estatus: "0600" },
         descripcion: "Carta No Mantto: PDF firmado (supervisor)",
       });
 
@@ -991,6 +992,7 @@ export default function DetallesNoMantenimiento() {
         endpoint: RESCHEDULE_PATH,
         payload: payloadReschedule,
         dedupeKey: LLAVE_REPROG(id),
+        precondicion: { tipo: "ordenEnEstatus", orderId: String(id), estatus: "0600" },
         dependeDe: LLAVE_PDF(id),
         soloCola: pdfEnCola,
         descripcion: "Carta No Mantto: reprogramación",
@@ -1030,6 +1032,7 @@ export default function DetallesNoMantenimiento() {
         endpoint: `${CHANGE_STATUS_PATH}?sap-client=400&sap-language=ES`,
         payload: payloadChange,
         dedupeKey: LLAVE_QUITAR_0600(id),
+        precondicion: { tipo: "ordenEnEstatus", orderId: String(id), estatus: "0600" },
         dependeDe: LLAVE_REPROG(id),
         soloCola: rRep.encolado,
         descripcion: "Carta No Mantto: quitar estatus 0600",

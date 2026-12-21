@@ -250,14 +250,23 @@ async function pasada(op) {
 }
 
 async function enviar(it, op) {
-  // Reintento: primero se pregunta, por si SAP ya la creó. Si no se puede preguntar, no se envía.
-  if (it.intentos > 0) {
-    try {
-      const orden = await op.verificar(it.avisoId);
-      if (orden) return parchear(it.avisoId, { estado: ESTADO.CREADA, orderId: orden, error: null });
-    } catch {
-      return;
+  // Validar antes de actuar (también en el PRIMER envío): si el aviso ya tiene
+  // orden —porque SAP ya la creó en un intento anterior o porque otra persona la
+  // creó desde otro teléfono o BTP— no se manda otra (evita órdenes duplicadas).
+  try {
+    const orden = await op.verificar(it.avisoId);
+    if (orden) {
+      return parchear(it.avisoId, {
+        estado: ESTADO.CREADA,
+        orderId: orden,
+        error: null,
+        yaExistia: it.intentos === 0, // la creó alguien más, no este teléfono
+      });
     }
+  } catch (e) {
+    // Sin señal para preguntar: no se envía, se espera al siguiente latido.
+    // Si SAP contestó (p. ej. el aviso no se pudo leer), se sigue con el envío.
+    if (!e?.response) return;
   }
 
   await parchear(it.avisoId, {

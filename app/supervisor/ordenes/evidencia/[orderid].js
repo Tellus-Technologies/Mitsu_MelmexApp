@@ -827,6 +827,7 @@ export default function EvidenciaOrden() {
       endpoint: "/api/odata/ZCS_CHANGE_WORKORDER_SRV/WorkOrderSet",
       payload: payloadFinalizacionConEvidencias,
       dedupeKey: `SUP_EVIDENCIA_0300:${orderIdLimpio}`,
+      precondicion: { tipo: "ordenSinCerrarNiCarta", orderId: orderIdLimpio },
       descripcion: "Evidencia y cierre 0300 (supervisor)",
       soloCola,
     });
@@ -932,6 +933,7 @@ export default function EvidenciaOrden() {
           endpoint: "/api/odata/ZCS_CREATE_CONFIRMATION_SRV/ConfirmationHeaderSet",
           payload: payloadConfirmaciones,
           dedupeKey: `CONFIRMATIONS:${orderIdLimpio}:SUP`,
+          precondicion: { tipo: "ordenSinCerrarNiCarta", orderId: orderIdLimpio },
           descripcion: "Notificación de operaciones (supervisor)",
         });
         confirmacionEnCola = rConf.encolado;

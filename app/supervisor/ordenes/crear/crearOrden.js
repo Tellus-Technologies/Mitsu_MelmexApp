@@ -33,6 +33,7 @@ import {
 import { useAuth } from "../../../../src/context/AuthContext";
 // FMS NUEVO - INICIO
 import { extractOrderFromReturn, extractFromSapMessageHeader } from "../../../../src/utils/sapOrderReturn";
+import { isOnline as hayRedAhora } from "../../../../src/offline/net";
 // FMS NUEVO - FIN
 
 const COLORS = {
@@ -932,6 +933,25 @@ const handleIrAVistaPrevia = () => {
     }
     await usarUsuarioCola(correo);
     // FMS NUEVO - FIN
+
+    // Validar antes de actuar: ¿alguien ya le creó orden a este aviso?
+    // (Sin señal no se puede preguntar aquí; la cola lo pregunta antes de enviar.)
+    try {
+      if (avisoId && (await hayRedAhora())) {
+        const yaTiene = await OPCIONES_CREACION.verificar(avisoId);
+        if (yaTiene) {
+          Alert.alert(
+            "Este aviso ya tiene orden",
+            `El aviso ${avisoId} ya tiene la orden #${String(yaTiene).replace(/^0+/, "")}. No se creó otra.`,
+            [{ text: "OK", onPress: () => router.replace("/supervisor/averia") }],
+          );
+          return;
+        }
+      }
+    } catch {
+      // Si no se pudo revisar, sigue: la cola vuelve a preguntar antes de enviar
+    }
+
         const r = await encolarCreacion({
       avisoId,
       payload: payloadPreview,

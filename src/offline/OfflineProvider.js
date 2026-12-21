@@ -24,6 +24,10 @@ import { processSapQueue, getSapQueue } from "./sapQueue";
 import { outboxResumen } from "./db";
 import { crearLatido, despertarLatido } from "./latido";
 import api from "../services/api";
+import {
+  syncReprogramacionesOutboxCache,
+  hayReprogramacionesPendientes,
+} from "../services/reprogramacionesSupervisor";
 
 const OfflineContext = createContext(null);
 
@@ -124,6 +128,13 @@ export function OfflineProvider({ children, ensureValidToken }) {
         apiInstance: api,
       });
 
+      // 3) Reprogramaciones del supervisor guardadas sin internet (antes nadie las enviaba)
+      try {
+        await syncReprogramacionesOutboxCache();
+      } catch (eRep) {
+        console.log("[OFFLINE] Reprogramaciones pendientes:", eRep?.message || eRep);
+      }
+
       const ok = !!(r1?.ok !== false && r2?.ok !== false);
       if (ok) setLastSync(Date.now());
 
@@ -151,6 +162,7 @@ export function OfflineProvider({ children, ensureValidToken }) {
         const cola = await getSapQueue().catch(() => []);
         const pendientesSap = (cola || []).some((i) => i && i.syncState !== "blocked");
         if (pendientesSap) return true;
+        if (await hayReprogramacionesPendientes()) return true;
         const otros = await outboxResumen().catch(() => []);
         return (otros || []).some((r) => r.status !== "error" || Number(r.attempts || 0) < 20);
       },

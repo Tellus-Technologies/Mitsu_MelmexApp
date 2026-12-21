@@ -70,6 +70,8 @@ export async function enviarCartaNoMantenimiento(payload = {}) {
     dedupeKey: `CARTA_NO_MANTTO:${orderid}`,
     validarReturn: false,
     validarSapOk: true,
+    // Que nadie la haya cerrado mientras tanto
+    precondicion: { tipo: "ordenAbierta", orderId: orderid },
     descripcion: "Carta No Mantenimiento (0600)",
   };
 

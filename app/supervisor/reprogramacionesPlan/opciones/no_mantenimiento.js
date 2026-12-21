@@ -380,6 +380,7 @@ export default function NoMantenimiento() {
       endpoint: CHANGE_STATUS_PATH,
       payload,
       dedupeKey: `SUP_STATUS_0012:${orderId}`,
+      precondicion: { tipo: "ordenAbierta", orderId: String(orderId) },
       dependeDe,
       soloCola,
       descripcion: "Reprogramación: estatus 0012",
@@ -427,6 +428,7 @@ export default function NoMantenimiento() {
         endpoint: RESCHEDULE_PATH,
         payload,
         dedupeKey: llaveRep,
+        precondicion: { tipo: "ordenAbierta", orderId: safeStr(editing.id) },
         descripcion: `Reprogramación ${tempStart} a ${tempEnd}`,
       });
       enCola = res1.encolado;
@@ -534,6 +536,7 @@ export default function NoMantenimiento() {
         endpoint: RESCHEDULE_PATH,
         payload,
         dedupeKey: llaveRep,
+        precondicion: { tipo: "ordenAbierta", orderId: idsOrden },
         descripcion: `Reprogramación masiva (${idsOrden.length} órdenes)`,
       });
 

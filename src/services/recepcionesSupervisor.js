@@ -319,6 +319,16 @@ export async function verificarRecepcion({ orden, rsnum, rspos, recibidoAntes, c
     : null;
 }
 
+/** Cuánto lleva recepcionado esa posición en SAP ahora mismo (siempre consulta SAP) */
+export async function recepcionActualPosicion({ orden, rsnum, rspos }) {
+  const track = await fetchTrack(sinCeros(orden), { force: true });
+  const gr = track.find(
+    (t) => s(t.Rsnum) === s(rsnum) && s(t.Rspos) === s(rspos) && parseInt(t.Seq, 10) === 920
+  );
+  if (!gr || !["DONE", "PARTIAL"].includes(s(gr.Status))) return { qty: 0, documento: "" };
+  return { qty: parseFloat(s(gr.Qty)) || 0, documento: s(gr.DocNo) };
+}
+
 export const invalidarEstadoOrden = (orden) => {
   _estadoCache.delete(sinCeros(orden));
   cacheDelete(claveTrack(orden)).catch(() => {});

@@ -13,6 +13,7 @@ import {
   URL_RECEPCION,
   armarPayloadRecepcion,
   verificarRecepcion,
+  recepcionActualPosicion,
   invalidarEstadoOrden,
   mensajeSap,
 } from "../services/recepcionesSupervisor";
@@ -270,14 +271,26 @@ async function marcarRecibida(it, documento) {
 }
 
 async function enviar(it) {
-  // Reintento: primero se pregunta, por si SAP ya la registró. Si no se puede preguntar, no se envía.
-  if (it.intentos > 0) {
-    try {
-      const v = await verificarRecepcion(it);
-      if (v) return marcarRecibida(it, v.documento);
-    } catch {
-      return;
+  // Validar antes de actuar (también en el PRIMER envío): cuánto lleva recepcionado
+  // esa posición en SAP ahora mismo.
+  //  - Ya está completa (este teléfono en un intento anterior u otra persona): no se
+  //    manda otra entrada de mercancía.
+  //  - Alguien recepcionó una parte mientras tanto: no se envía; se pide revisar.
+  //  - Sin señal para preguntar: no se envía, se espera.
+  try {
+    const actual = await recepcionActualPosicion(it);
+    const antes = Number(it.recibidoAntes) || 0;
+    const cant = Number(it.cantidad) || 0;
+    if (actual.qty + 0.0001 >= antes + cant) return marcarRecibida(it, actual.documento);
+    if (actual.qty > antes + 0.0001) {
+      const otra = +(actual.qty - antes).toFixed(3);
+      return parchear(it.id, {
+        estado: ESTADO_REC.ERROR,
+        error: `Mientras tanto ya se recepcionaron ${otra} de esta posición. Revisa la cantidad pendiente y vuelve a capturar.`,
+      });
     }
+  } catch (e) {
+    if (!e?.response) return;
   }
 
   await parchear(it.id, { estado: ESTADO_REC.ENVIANDO, enviadoEn: Date.now(), intentos: it.intentos + 1 });
