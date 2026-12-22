@@ -15,6 +15,7 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import Header from "../../../src/components/Header";
+import CalendarioFecha from "../../../src/components/CalendarioFecha";
 import { useAuth } from "../../../src/context/AuthContext";
 import api from "../../../src/services/api";
 // FMS NUEVO - INICIO
@@ -775,14 +776,14 @@ export default function NotificacionesAveriaSupervisor() {
     );
   };
 
-  const onChangeStart = (_e, date) => {
-    if (Platform.OS === "android") setShowStartPicker(false);
-    if (date) setStartDate(date);
+  // Rango sin cruzarse: si "Desde" queda después de "Hasta" (o al revés), se emparejan
+  const elegirInicio = (date) => {
+    setStartDate(date);
+    if (date > endDate) setEndDate(date);
   };
-
-  const onChangeEnd = (_e, date) => {
-    if (Platform.OS === "android") setShowEndPicker(false);
-    if (date) setEndDate(date);
+  const elegirFin = (date) => {
+    setEndDate(date);
+    if (date < startDate) setStartDate(date);
   };
 
   return (
@@ -824,7 +825,11 @@ export default function NotificacionesAveriaSupervisor() {
         <View style={styles.dateRow}>
           <TouchableOpacity
             style={styles.dateBtn}
-            onPress={() => setShowStartPicker(true)}
+            onPress={() => {
+              // Un solo calendario a la vez; tocar el mismo botón lo cierra
+              setShowEndPicker(false);
+              setShowStartPicker((v) => !v);
+            }}
           >
             <Ionicons name="calendar-outline" size={16} color={COLORS.text} />
             <Text style={styles.dateBtnText}>
@@ -834,7 +839,10 @@ export default function NotificacionesAveriaSupervisor() {
 
           <TouchableOpacity
             style={styles.dateBtn}
-            onPress={() => setShowEndPicker(true)}
+            onPress={() => {
+              setShowStartPicker(false);
+              setShowEndPicker((v) => !v);
+            }}
           >
             <Ionicons name="calendar-outline" size={16} color={COLORS.text} />
             <Text style={styles.dateBtnText}>
@@ -850,23 +858,20 @@ export default function NotificacionesAveriaSupervisor() {
           </TouchableOpacity>
         </View>
 
-        {showStartPicker && (
-          <DateTimePicker
-            value={startDate}
-            mode="date"
-            display={Platform.OS === "ios" ? "inline" : "default"}
-            onChange={onChangeStart}
-          />
-        )}
+        <CalendarioFecha
+          visible={showStartPicker}
+          value={startDate}
+          onSelect={elegirInicio}
+          onClose={() => setShowStartPicker(false)}
+        />
 
-        {showEndPicker && (
-          <DateTimePicker
-            value={endDate}
-            mode="date"
-            display={Platform.OS === "ios" ? "inline" : "default"}
-            onChange={onChangeEnd}
-          />
-        )}
+        <CalendarioFecha
+          visible={showEndPicker}
+          value={endDate}
+          minimumDate={startDate}
+          onSelect={elegirFin}
+          onClose={() => setShowEndPicker(false)}
+        />
 
         <TouchableOpacity
           style={styles.applyBtn}

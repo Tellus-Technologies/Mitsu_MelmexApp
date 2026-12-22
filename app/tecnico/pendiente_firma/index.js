@@ -1963,9 +1963,24 @@ export default function PendienteFirmaIndex() {
             <Text style={styles.reloadFilterButtonText}>Recargar</Text>
           </TouchableOpacity>
         </View>
-        {showDayPicker && <DateTimePicker value={dayRef ?? new Date()} mode="date" display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowDayPicker(false); if (e.type !== "set") return; } if (date) setDayRef(date); if (Platform.OS === "ios") setShowDayPicker(true); }} />}
-        {showWeekStartPicker && <DateTimePicker value={weekStart ?? new Date()} mode="date" display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowWeekStartPicker(false); if (e.type !== "set") return; } if (date) { setWeekStart(date); if (Platform.OS !== "ios") setShowWeekEndPicker(true); } if (Platform.OS === "ios") setShowWeekStartPicker(true); }} />}
-        {showWeekEndPicker && <DateTimePicker value={weekEnd ?? weekStart ?? new Date()} mode="date" minimumDate={weekStart ?? undefined} display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowWeekEndPicker(false); if (e.type !== "set") return; } if (date) setWeekEnd(date); if (Platform.OS === "ios") setShowWeekEndPicker(true); }} />}
+        {showDayPicker && <DateTimePicker value={dayRef ?? new Date()} mode="date" display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowDayPicker(false); if (e.type !== "set") return; } if (date) setDayRef(date); setShowDayPicker(false); }} />}
+        {showWeekStartPicker && <DateTimePicker value={weekStart ?? new Date()} mode="date" display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowWeekStartPicker(false); if (e.type !== "set") return; } if (date) { setWeekStart(date); if (Platform.OS !== "ios") setShowWeekEndPicker(true); } setShowWeekStartPicker(false); }} />}
+        {showWeekEndPicker && <DateTimePicker value={weekEnd ?? weekStart ?? new Date()} mode="date" minimumDate={weekStart ?? undefined} display={Platform.OS === "ios" ? "inline" : "default"} onChange={(e, date) => { if (Platform.OS === "android") { setShowWeekEndPicker(false); if (e.type !== "set") return; } if (date) setWeekEnd(date); setShowWeekEndPicker(false); }} />}
+        {/* iPhone: el calendario no avisa si se toca el día que ya estaba elegido,
+            así que se da un botón para cerrarlo siempre. */}
+        {Platform.OS === "ios" && (showDayPicker || showWeekStartPicker || showWeekEndPicker) && (
+          <TouchableOpacity
+            onPress={() => {
+              setShowDayPicker(false);
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
+            }}
+            activeOpacity={0.85}
+            style={{ alignSelf: "center", paddingHorizontal: 28, paddingVertical: 8, marginBottom: 8, borderRadius: 8, borderWidth: 1, borderColor: "#D0D5DD", backgroundColor: "#F2F4F7" }}
+          >
+            <Text style={{ fontWeight: "600", color: "#1D2939" }}>Listo</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {loading && allOrdenes.length === 0 ? (

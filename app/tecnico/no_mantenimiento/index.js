@@ -712,6 +712,7 @@ export default function TecnicoNoMantenimientoIndex() {
                 setShowDayPicker(false);
                 if (event.type !== "set") return;
               }
+              setShowDayPicker(false); // al elegir se cierra (también en iPhone)
               if (date) setDayRef(date);
             }}
           />
@@ -726,6 +727,7 @@ export default function TecnicoNoMantenimientoIndex() {
                 setShowWeekStartPicker(false);
                 if (event.type !== "set") return;
               }
+              setShowWeekStartPicker(false); // al elegir se cierra (también en iPhone)
               if (date) {
                 setWeekStart(date);
                 if (
@@ -753,9 +755,25 @@ export default function TecnicoNoMantenimientoIndex() {
                 setShowWeekEndPicker(false);
                 if (event.type !== "set") return;
               }
+              setShowWeekEndPicker(false); // al elegir se cierra (también en iPhone)
               if (date) setWeekEnd(date);
             }}
           />
+        )}
+        {/* iPhone: el calendario no avisa si se toca el día que ya estaba elegido,
+            así que se da un botón para cerrarlo siempre. */}
+        {Platform.OS === "ios" && (showDayPicker || showWeekStartPicker || showWeekEndPicker) && (
+          <TouchableOpacity
+            onPress={() => {
+              setShowDayPicker(false);
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
+            }}
+            activeOpacity={0.85}
+            style={{ alignSelf: "center", paddingHorizontal: 28, paddingVertical: 8, marginBottom: 8, borderRadius: 8, borderWidth: 1, borderColor: "#D0D5DD", backgroundColor: "#F2F4F7" }}
+          >
+            <Text style={{ fontWeight: "600", color: "#1D2939" }}>Listo</Text>
+          </TouchableOpacity>
         )}
         {dateMode === "weekRange" && (
           <View style={styles.rangeButtonsRow}>
