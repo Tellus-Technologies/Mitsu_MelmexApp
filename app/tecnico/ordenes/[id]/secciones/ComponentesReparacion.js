@@ -33,10 +33,11 @@ function aRenglon(c, activity, idx) {
   };
 }
 
-async function componentesDeOperacion(orderId, activity, online) {
+async function componentesDeOperacion(orderId, activity, online, actividades = []) {
   if (online && !(await componentesFrescos(orderId, activity))) {
     try {
-      return await fetchComponentes(orderId, activity);
+      // La primera operación trae los materiales de toda la orden; las demás ya salen guardadas
+      return await fetchComponentes(orderId, activity, actividades);
     } catch {}
   }
   return cargarComponentes(orderId, activity);
@@ -69,7 +70,7 @@ export default function ComponentesReparacion({ orderId, operaciones, value, onC
 
       const nuevos = [];
       for (const act of actividades) {
-        const lista = await componentesDeOperacion(orderId, act, online);
+        const lista = await componentesDeOperacion(orderId, act, online, actividades);
         (Array.isArray(lista) ? lista : []).forEach((c, idx) => {
           const r = aRenglon(c, act, idx);
           if (r.Material) nuevos.push(r); // sin material (texto libre) no se puede consumir

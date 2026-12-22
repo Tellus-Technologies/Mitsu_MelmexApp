@@ -83,6 +83,7 @@ import {
   guardarComponentes,
   cargarComponentes,
   componentesFrescos,
+  fetchComponentes,
 } from "../../../../src/offline/componentesTecnicoCache";
 import { marcarActividad, terminarActividad } from "../../../../src/offline/perfilDispositivo";
 import { ordenRecordada } from "../../../../src/offline/ordenSeleccionada";
@@ -2572,14 +2573,12 @@ export default function DetalleOrden() {
       }
 
       if (isOnline) {
-        const res = await api.get(
-          `/api/operaciones/ordenes/${Orderid}/operaciones/${Activity}/componentes`,
-        );
-
-        const data = Array.isArray(res.data) ? res.data : [];
-        setCompList(data);
-
-        await saveOfflineComponents(Orderid, Activity, data);
+        // Trae los materiales de toda la orden en una llamada y los guarda por operación
+        const actividades = (Array.isArray(orden?.operaciones) ? orden.operaciones : [])
+          .map((o) => String(o?.activity || o?.Activity || "").trim())
+          .filter(Boolean);
+        const data = await fetchComponentes(Orderid, Activity, actividades);
+        setCompList(Array.isArray(data) ? data : []);
         return;
       }
 

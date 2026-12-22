@@ -1,5 +1,6 @@
 // src/offline/bootstrapSyncTecnico.js
 
+import { marcarComponentesVencidos } from "./componentesTecnicoCache";
 import { isOnline } from "./net";
 
 import {
@@ -1031,6 +1032,10 @@ export async function bootstrapPrefetchOrdenesTecnico(
     emitSync({ phase: "range", ok: true });
 
     // Detalle sólo de las que cambiaron, sin esperar a que venza
+    if (usarDelta && ordenesCambiadas.length) {
+      // Sus materiales también pueden haber cambiado: se vuelven a pedir
+      await marcarComponentesVencidos(ordenesCambiadas).catch(() => {});
+    }
     if (usarDelta && ordenesCambiadas.length && prefetchDetails) {
       startDetailsPrefetch({
         orderIds: ordenesCambiadas,
