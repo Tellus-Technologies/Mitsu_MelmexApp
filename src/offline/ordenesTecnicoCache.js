@@ -228,8 +228,13 @@ const getUtcYmd = (d) => {
 
 export function buildOfflineWindow(baseDate = new Date()) {
   const base = atStartOfDay(baseDate);
-  const start = addDays(base, -OFFLINE_DAYS_BEFORE);
-  const end = addDays(base, OFFLINE_DAYS_AFTER);
+  const start0 = addDays(base, -OFFLINE_DAYS_BEFORE);
+  const end0 = addDays(base, OFFLINE_DAYS_AFTER);
+  // Siempre cubre el mes en curso completo (la vista "Mes" queda offline y usa delta)
+  const inicioMes = new Date(base.getFullYear(), base.getMonth(), 1);
+  const finMes = new Date(base.getFullYear(), base.getMonth() + 1, 0);
+  const start = inicioMes < start0 ? inicioMes : start0;
+  const end = finMes > end0 ? finMes : end0;
   return { start, end, startStr: ymd(start), endStr: ymd(end) };
 }
 

@@ -686,6 +686,7 @@ export async function bootstrapPrefetchOrdenesTecnico(
     prefetchDetails = true,
     ttlMs = ORDENES_CACHE_TTL_MS,
     sinRetraso = false, // interno: la corrida diferida ya esperó su turno
+    soloCambios = false, // jalar la lista: consulta SAP ya, pero sólo lo que cambió
   } = {},
 ) {
   const cleanEmail = String(userEmail || "")
@@ -722,9 +723,18 @@ export async function bootstrapPrefetchOrdenesTecnico(
     rawCachedData,
   );
 
+  // Con delta disponible (hoy ya se bajó completa) la lista se revisa cada
+  // 10 min en lugar de cada hora: pedir sólo lo que cambió cuesta casi nada.
+  const metaPre = await readSyncMeta(cleanEmail);
+  const deltaDisponible =
+    !force &&
+    rawCachedData.length > 0 &&
+    !!metaPre?.deltaAncla &&
+    metaPre?.fullDia === localYmd(new Date());
+
   const cachedIsFresh = isCacheFresh(
     cached?.updatedAt,
-    ttlMs,
+    deltaDisponible ? LISTA_DELTA_TTL_MS : ttlMs,
   );
 
   /*
@@ -767,7 +777,7 @@ export async function bootstrapPrefetchOrdenesTecnico(
   //   };
   // }
 
-    if (!force && hasCachedList && cachedIsFresh) {
+    if (!force && !soloCambios && hasCachedList && cachedIsFresh) {
     console.log("[BOOTSTRAP TECNICO] Usando caché vigente:", {
       count: cachedData.length,
       updatedAt: cached?.updatedAt,
@@ -861,7 +871,8 @@ export async function bootstrapPrefetchOrdenesTecnico(
   // Lista vencida pero ya hay algo guardado y no es "Recargar":
   // HOY se actualiza al instante y el periodo completo se consulta en el turno
   // de este teléfono (reparte la carga de 500 teléfonos en ~10 min).
-  if (!force && !sinRetraso && cachedData.length) {
+  // Jalar la lista (soloCambios) nunca espera turno: el usuario lo pidió ya.
+  if (!force && !sinRetraso && !soloCambios && cachedData.length && !deltaDisponible) {
     const hoy = await refreshTodayPhase(cleanEmail, { force: false, waitDetails: true });
     const datosHoy = hoy?.ok
       ? await applyLocalStatuses(cleanEmail, mergeTodayFirst(cachedData, hoy))
@@ -886,10 +897,13 @@ export async function bootstrapPrefetchOrdenesTecnico(
   // "Recargar": lo que estaba esperando turno ya no hace falta
   if (force) cancelarTurnosPendientes();
 
-  const todayPhase = await refreshTodayPhase(cleanEmail, {
-    force,
-    waitDetails: true,
-  });
+  // Con delta, la consulta del periodo ya trae lo de hoy que cambió: no se repite.
+  const todayPhase = deltaDisponible
+    ? null
+    : await refreshTodayPhase(cleanEmail, {
+        force,
+        waitDetails: true,
+      });
 
   if (__DEV__ && DEBUG_DELAY_RANGE_MS > 0) {
     console.log("[BOOTSTRAP][RANGO] Retraso de prueba:", DEBUG_DELAY_RANGE_MS);
@@ -1293,7 +1307,8 @@ export function cancelarTurnosPendientes() {
 /* =========================================================================
    DELTA POR ChangedOn (AAAAMMDDhhmmss, hora del servidor SAP)
    ========================================================================= */
-const DELTA_MARGEN_MIN = 10; // se pregunta un poco antes del ancla: nada se escapa
+const DELTA_MARGEN_MIN = 10;
+const LISTA_DELTA_TTL_MS = 10 * 60 * 1000; // con delta, la lista se revisa cada 10 min // se pregunta un poco antes del ancla: nada se escapa
 
 function restarMinutosSap(ts, minutos) {
   const t = String(ts || "").replace(/\D/g, "").padEnd(14, "0");

@@ -123,7 +123,7 @@ const reloadLocalStatus = useCallback(async () => {
    * precarga de detalles en segundo plano.
    */
 const synchronize = useCallback(
-    async ({ force = false, manual = false } = {}) => {
+    async ({ force = false, manual = false, soloCambios = false } = {}) => {
       if (!userEmail) {
         return {
           ok: false,
@@ -150,6 +150,7 @@ const synchronize = useCallback(
           userEmail,
           {
             force,
+            soloCambios,
             prefetchDetails: true,
             ttlMs: ORDENES_CACHE_TTL_MS,
           },
@@ -225,6 +226,19 @@ const refresh = useCallback(async () => {
     return synchronize({
       force: true,
       manual: true,
+    });
+  }, [synchronize]);
+
+  /**
+   * Jalar la lista hacia abajo: consulta SAP en ese momento, pero si ya
+   * hay descarga completa del día sólo pide lo que cambió (delta).
+   * "Recargar" (refresh) sigue bajando todo.
+   */
+const refreshCambios = useCallback(async () => {
+    return synchronize({
+      force: false,
+      manual: true,
+      soloCambios: true,
     });
   }, [synchronize]);
 /**
@@ -406,6 +420,7 @@ const value = useMemo(
       reloadLocalStatus,
       synchronize,
       refresh,
+      refreshCambios,
       refreshIfNeeded,
     }),
     [
@@ -421,6 +436,7 @@ const value = useMemo(
       reloadLocalStatus,
       synchronize,
       refresh,
+      refreshCambios,
       refreshIfNeeded,
     ],
   );
@@ -440,6 +456,7 @@ const INACTIVE_ORDERS_VALUE = {
   reloadLocalStatus: unavailableOrdersAction,
   synchronize: unavailableOrdersAction,
   refresh: unavailableOrdersAction,
+  refreshCambios: unavailableOrdersAction,
   refreshIfNeeded: unavailableOrdersAction,
 };
 export function OrdenesTecnicoProvider({ children }) {

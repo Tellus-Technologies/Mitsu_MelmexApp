@@ -651,6 +651,7 @@ export default function ListaOrdenesTecnico() {
     refreshing: refreshingCentral,
     loadLocal,
     refresh,
+    refreshCambios,
   } = useOrdenesTecnico();
 
   const userEmail = user?.correo || user?.email || user?.username || null;
@@ -1272,7 +1273,7 @@ export default function ListaOrdenesTecnico() {
   }, [applySharedOrdenes, loadLocal]);
 
   // Solamente la recarga manual obliga a consultar nuevamente SAP.
-  const refreshOrdenes = useCallback(async () => {
+  const refreshOrdenesBase = useCallback(async (soloCambios = false) => {
     // Fuera de la ventana offline se actualiza únicamente el periodo
     // seleccionado y no se escribe nada en AsyncStorage.
     if (!selectedRangeIsCached) {
@@ -1287,7 +1288,7 @@ export default function ListaOrdenesTecnico() {
     }
 
     try {
-      const result = await refresh();
+      const result = soloCambios ? await refreshCambios() : await refresh();
       const cached = result?.cached;
       const data = Array.isArray(cached?.data) ? cached.data : [];
 
@@ -1318,8 +1319,13 @@ export default function ListaOrdenesTecnico() {
     applySharedOrdenes,
     fetchHistoricalOrdenes,
     refresh,
+    refreshCambios,
     selectedRangeIsCached,
   ]);
+
+  // "Recargar": baja todo. Jalar la lista: sólo lo que cambió (delta).
+  const refreshOrdenes = useCallback(() => refreshOrdenesBase(false), [refreshOrdenesBase]);
+  const refreshPull = useCallback(() => refreshOrdenesBase(true), [refreshOrdenesBase]);
 
   // Órdenes abiertas de otros meses: se releen al cambiar la lista
   useEffect(() => {
@@ -3119,7 +3125,7 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           renderItem={renderItem}
           contentContainerStyle={{ padding: 12, paddingTop: 6 }}
           refreshing={refreshing}
-          onRefresh={refreshOrdenes}
+          onRefresh={refreshPull}
           // FMS ELIMINADO - INICIO
           // Antes: siempre mostraba "No hay órdenes…" aunque se estuviera
           // consultando SAP o la consulta hubiera fallado.
