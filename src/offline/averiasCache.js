@@ -14,7 +14,8 @@ const jsonParse = (s, fallback) => {
 const keyList = ({ correo, startYmd, endYmd }) =>
   `${PREFIX}list:${safe(correo).toLowerCase()}:${safe(startYmd)}:${safe(endYmd)}`;
 
-export async function saveAveriasListCache({ correo, startYmd, endYmd, items }) {
+// delta: { ancla: "AAAAMMDDhhmmss" (último cambio visto en SAP), fullDia: "AAAA-MM-DD" (día de la lista completa) }
+export async function saveAveriasListCache({ correo, startYmd, endYmd, items, delta = null }) {
   const k = keyList({ correo, startYmd, endYmd });
   const payload = {
     savedAt: Date.now(),
@@ -22,6 +23,7 @@ export async function saveAveriasListCache({ correo, startYmd, endYmd, items }) 
     startYmd: safe(startYmd),
     endYmd: safe(endYmd),
     items: Array.isArray(items) ? items : [],
+    ...(delta ? { delta } : {}),
   };
   await AsyncStorage.setItem(k, JSON.stringify(payload));
   return k;

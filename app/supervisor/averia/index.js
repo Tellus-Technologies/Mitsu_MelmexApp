@@ -71,6 +71,37 @@ const ymd = (d) => {
   return `${y}-${m}-${day}`;
 };
 
+// ---------- DELTA (sólo avisos que cambiaron) ----------
+// SAP regresa ChangedOn (/Date(ms)/, fecha) + ChangedAt (PT15H20M05S, hora) = último
+// cambio real del aviso (cabecera o estatus). Se junta como AAAAMMDDhhmmss (hora del servidor).
+const cambioSap = (it) => {
+  const m = String(it?.ChangedOn || "").match(/\/Date\((-?\d+)/);
+  if (!m) return "";
+  const d = new Date(Number(m[1]));
+  const f = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+  const t = String(it?.ChangedAt || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/i);
+  const hh = String(t?.[1] || 0).padStart(2, "0");
+  const mi = String(t?.[2] || 0).padStart(2, "0");
+  const ss = String(t?.[3] || 0).padStart(2, "0");
+  return `${f}${hh}${mi}${ss}`;
+};
+// Se pregunta 10 min antes del ancla (por si los relojes no coinciden): nada se escapa
+const DELTA_MARGEN_MIN = 10;
+const anclaMenos = (ts, min) => {
+  const s = String(ts || "");
+  if (!/^\d{14}$/.test(s)) return "";
+  const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14)));
+  d.setUTCMinutes(d.getUTCMinutes() - min);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}${p2(d.getUTCSeconds())}`;
+};
+// Corte en el formato que entiende el servicio: fecha en ChangedOn + hora en ChangedAt
+const filtroDelta = (ts) =>
+  ` and ChangedOn ge datetime'${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T00:00:00'` +
+  ` and ChangedAt ge time'PT${ts.slice(8, 10)}H${ts.slice(10, 12)}M${ts.slice(12, 14)}S'`;
+const maxCambio = (items, base = "") =>
+  (items || []).reduce((mx, it) => (String(it?.changed_on || "") > mx ? String(it.changed_on) : mx), String(base || ""));
+
 // OData datetime: YYYY-MM-DDTHH:mm:ss (sin Z)
 const toOdataDateTime = (d, endOfDay = false) => {
   const date = new Date(d);
@@ -195,7 +226,7 @@ export default function NotificacionesAveriaSupervisor() {
   // Cuando una creación pasa a CREADA, se recarga la lista para traer el número de orden de SAP.
   const nCreadas = Object.values(creaciones).filter((c) => c.estado === "CREADA").length;
   useEffect(() => {
-    if (nCreadas > 0) fetchAverias({ silent: true });
+    if (nCreadas > 0) fetchAverias({ silent: true, soloCambios: true });
   }, [nCreadas]);
   // FMS NUEVO - FIN
   // FMS NUEVO - FIN
@@ -219,6 +250,7 @@ export default function NotificacionesAveriaSupervisor() {
   }, [averias, creaciones]);
   // FMS NUEVO - FIN
   const [loading, setLoading] = useState(true);
+  const [jalando, setJalando] = useState(false);
   const [cacheInfo, setCacheInfo] = useState(null); // {savedAt}
 
   // filtros
@@ -268,7 +300,9 @@ export default function NotificacionesAveriaSupervisor() {
     return false;
   };
 
-  const fetchAverias = async ({ silent = false } = {}) => {
+  // soloCambios: si hoy ya se bajó la lista completa, sólo pide los avisos que cambiaron.
+  // El botón de actualizar y "Aplicar filtros" siempre bajan la lista completa.
+  const fetchAverias = async ({ silent = false, soloCambios = false } = {}) => {
     const correo = getCorreo();
     if (!correo) {
       setAverias([]);
@@ -289,7 +323,17 @@ export default function NotificacionesAveriaSupervisor() {
       const createdFrom = toOdataDateTime(startDate, false);
       const notifTo = toOdataDateTime(endDate, true);
 
-      const filter = `CreatedOn ge datetime'${createdFrom}' and NotifDate le datetime'${notifTo}' and Userstatus eq '${correo}'`;
+      let filter = `CreatedOn ge datetime'${createdFrom}' and NotifDate le datetime'${notifTo}' and Userstatus eq '${correo}'`;
+
+      // ¿Se puede pedir sólo lo que cambió?
+      const hoy = ymd(new Date());
+      const previa = soloCambios ? await loadAveriasListCache({ correo, startYmd, endYmd }) : null;
+      const desde =
+        previa?.items?.length && previa?.delta?.fullDia === hoy
+          ? anclaMenos(previa?.delta?.ancla, DELTA_MARGEN_MIN)
+          : "";
+      const usarDelta = !!desde;
+      if (usarDelta) filter += filtroDelta(desde);
 
       const res = await api.get(
         `/api/odata/ZCS_GET_NOTIFICATION_SRV/NotificationHeaderSet`,
@@ -330,19 +374,42 @@ export default function NotificacionesAveriaSupervisor() {
           funct_loc: it?.MaterialLong || "",
           estatus,
           order_id: it?.Orderid || it?.OrderId || it?.Aufnr || "",
+          changed_on: cambioSap(it),
         };
       });
 
-      mapped.sort(
+      // Delta: los que cambiaron reemplazan a los guardados (por número de aviso)
+      let lista = mapped;
+      if (usarDelta) {
+        const nuevos = new Map(mapped.map((a) => [String(a.NotifNo || "").trim(), a]));
+        lista = [
+          ...previa.items.filter((a) => !nuevos.has(String(a?.NotifNo || "").trim())),
+          ...mapped,
+        ];
+        console.log("[AVERIAS][DELTA] Avisos que cambiaron:", [...nuevos.keys()]);
+      } else {
+        console.log("[AVERIAS][DELTA] Lista completa", mapped.length);
+      }
+
+      lista.sort(
         (a, b) =>
           new Date(b.notif_date || 0).getTime() -
           new Date(a.notif_date || 0).getTime(),
       );
 
-      setAverias(mapped);
+      setAverias(lista);
       setCacheInfo(null);
 
-      await saveAveriasListCache({ correo, startYmd, endYmd, items: mapped });
+      await saveAveriasListCache({
+        correo,
+        startYmd,
+        endYmd,
+        items: lista,
+        delta: {
+          ancla: maxCambio(mapped, usarDelta ? previa?.delta?.ancla : ""),
+          fullDia: usarDelta ? previa.delta.fullDia : hoy,
+        },
+      });
     } catch (error) {
       const offline = isNetworkError(error);
       const ok = await loadFromCache();
@@ -388,7 +455,7 @@ export default function NotificacionesAveriaSupervisor() {
         setLoading(false);
         return;
       }
-      await fetchAverias({ silent: true });
+      await fetchAverias({ silent: true, soloCambios: true });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -827,6 +894,16 @@ export default function NotificacionesAveriaSupervisor() {
           }
           extraData={[creaciones, segundo]}
           renderItem={renderItem}
+          // Jalar la lista: sólo los avisos que cambiaron (el botón ↻ baja todo)
+          refreshing={jalando}
+          onRefresh={async () => {
+            setJalando(true);
+            try {
+              await fetchAverias({ silent: true, soloCambios: true });
+            } finally {
+              setJalando(false);
+            }
+          }}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             <PanelOfflineSupervisor
