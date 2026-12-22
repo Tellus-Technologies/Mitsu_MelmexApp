@@ -2615,6 +2615,11 @@ const patchHistoricalStatus = (orderId, statusCode) => {
               dateMode === "day" && styles.filterModeButtonActive,
             ]}
             onPress={() => {
+              // Si ya está en Día con el calendario abierto, el mismo botón lo cierra
+              if (dateMode === "day" && showDayPicker) {
+                setShowDayPicker(false);
+                return;
+              }
               setDateMode("day");
               setShowWeekStartPicker(false);
               setShowWeekEndPicker(false);
@@ -2794,6 +2799,24 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             }}
           />
         )}
+
+        {/* iPhone: el calendario no avisa si se toca el día que ya estaba elegido,
+            así que se da un botón para cerrarlo siempre. */}
+        {Platform.OS === "ios" &&
+          ((showDayPicker && dateMode === "day") ||
+            ((showWeekStartPicker || showWeekEndPicker) && dateMode === "weekRange")) && (
+            <TouchableOpacity
+              style={[styles.smallBtn, { alignSelf: "center", paddingHorizontal: 28, marginBottom: 8 }]}
+              onPress={() => {
+                setShowDayPicker(false);
+                setShowWeekStartPicker(false);
+                setShowWeekEndPicker(false);
+              }}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.smallBtnText}>Listo</Text>
+            </TouchableOpacity>
+          )}
 
         {dateMode === "weekRange" && (
           <View style={styles.rangeButtonsRow}>
