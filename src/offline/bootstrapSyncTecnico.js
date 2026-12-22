@@ -905,6 +905,19 @@ export async function bootstrapPrefetchOrdenesTecnico(
     mode: "range",
   });
 
+  // DELTA (ChangedOn): si SAP ya regresa ChangedOn, hoy ya se bajó la lista
+  // completa y no es "Recargar", sólo se piden las órdenes que cambiaron.
+  // Una vez al día (y con Recargar) se baja completa para limpiar las que
+  // reasignaron a otro mecánico. Si SAP no regresa ChangedOn, todo sigue igual.
+  const metaDelta = await readSyncMeta(cleanEmail);
+  const hoyYmd = localYmd(new Date());
+  const usarDelta =
+    !force &&
+    rawCachedData.length > 0 &&
+    !!metaDelta?.deltaAncla &&
+    metaDelta?.fullDia === hoyYmd;
+  if (usarDelta) params.set("changedSince", restarMinutosSap(metaDelta.deltaAncla, DELTA_MARGEN_MIN));
+
   console.log(
     "[BOOTSTRAP TECNICO] Consultando SAP:",
     {
@@ -937,11 +950,19 @@ export async function bootstrapPrefetchOrdenesTecnico(
       .map(normalizeOrdenFromList)
       .filter(Boolean);
 
+    // Delta: las cambiadas reemplazan a las guardadas (por número de orden)
+    const ordenesCambiadas = usarDelta ? getOrderIds(normalizedRows) : [];
+    const filasBase = usarDelta ? mezclarDelta(rawCachedData, normalizedRows) : normalizedRows;
+    console.log(
+      usarDelta ? "[DELTA] Órdenes que cambiaron:" : "[DELTA] Lista completa",
+      usarDelta ? ordenesCambiadas : normalizedRows.length,
+    );
+
     /*
      * Segunda validación de fechas en la aplicación.
      */
     const sapOrdersInWindow = filterOrdenesByWindow(
-      normalizedRows,
+      filasBase,
       window.start,
       window.end,
     );
@@ -986,8 +1007,25 @@ export async function bootstrapPrefetchOrdenesTecnico(
     );
 
         // FMS NUEVO - INICIO
-    await writeSyncMeta(cleanEmail, { rangeAt: Date.now() });
+    // Ancla del delta = el ChangedOn más alto que regresó SAP (hora del servidor)
+    const anclaNueva = maxChangedOn(normalizedRows, usarDelta ? metaDelta?.deltaAncla : "");
+    await writeSyncMeta(cleanEmail, {
+      rangeAt: Date.now(),
+      ...(anclaNueva ? { deltaAncla: anclaNueva } : {}),
+      ...(!usarDelta ? { fullDia: anclaNueva ? hoyYmd : null } : {}),
+    });
     emitSync({ phase: "range", ok: true });
+
+    // Detalle sólo de las que cambiaron, sin esperar a que venza
+    if (usarDelta && ordenesCambiadas.length && prefetchDetails) {
+      startDetailsPrefetch({
+        orderIds: ordenesCambiadas,
+        statusByOrderId: buildStatusByOrderId(effectiveOrders),
+        ttlMs,
+        reason: "delta_cambiadas",
+        force: true,
+      });
+    }
     // FMS NUEVO - FIN
 
     /*
@@ -1247,5 +1285,53 @@ function enSuTurno(email, inmediato, etiqueta, tarea) {
 export function cancelarTurnosPendientes() {
   turnosPendientes.forEach((t) => clearTimeout(t));
   turnosPendientes.clear();
+}
+// FMS NUEVO - FIN
+
+
+// FMS NUEVO - INICIO
+/* =========================================================================
+   DELTA POR ChangedOn (AAAAMMDDhhmmss, hora del servidor SAP)
+   ========================================================================= */
+const DELTA_MARGEN_MIN = 10; // se pregunta un poco antes del ancla: nada se escapa
+
+function restarMinutosSap(ts, minutos) {
+  const t = String(ts || "").replace(/\D/g, "").padEnd(14, "0");
+  const d = new Date(
+    Number(t.slice(0, 4)),
+    Number(t.slice(4, 6)) - 1,
+    Number(t.slice(6, 8)),
+    Number(t.slice(8, 10)),
+    Number(t.slice(10, 12)),
+    Number(t.slice(12, 14)),
+  );
+  if (Number.isNaN(d.getTime())) return t;
+  d.setMinutes(d.getMinutes() - minutos);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function maxChangedOn(filas = [], actual = "") {
+  let max = String(actual || "");
+  (Array.isArray(filas) ? filas : []).forEach((f) => {
+    const v = String(f?.changed_on || f?.ChangedOn || "").replace(/\D/g, "");
+    if (v.length >= 14 && v > max) max = v;
+  });
+  return max || "";
+}
+
+const idOrden = (o) => String(o?.Orderid || o?.OrderId || o?.orderid || "").trim().replace(/^0+(?=\d)/, "");
+
+function mezclarDelta(guardadas = [], cambiadas = []) {
+  const porId = new Map();
+  (Array.isArray(guardadas) ? guardadas : []).forEach((o) => {
+    const k = idOrden(o);
+    if (k) porId.set(k, o);
+  });
+  (Array.isArray(cambiadas) ? cambiadas : []).forEach((o) => {
+    const k = idOrden(o);
+    if (k) porId.set(k, { ...(porId.get(k) || {}), ...o });
+  });
+  return Array.from(porId.values());
 }
 // FMS NUEVO - FIN
