@@ -1,6 +1,8 @@
 // src/offline/db.js
 import * as SQLite from "expo-sqlite";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { despertarLatido } from "./latido";
+import { conRescateDeEspacio } from "./rescateEspacio";
 
 const DB_NAME = "mitsuapp_offline.db";
 let _db = null;
@@ -22,7 +24,70 @@ export function getDb() {
   return _db;
 }
 
+/* =========================
+   Blindaje de SQLite
+   - Handle nativo inválido (pasa en algunos Android al volver de segundo plano o
+     tras recargar): se reabre la base y se reintenta una vez.
+   - Base ocupada (SQLITE_BUSY / locked): se espera un momento y se reintenta.
+   Así un error raro de SQLite no deja la app trabada ni obliga a reinstalar.
+   ========================= */
+function esHandleInvalido(e) {
+  const m = String(e?.message || e || "").toLowerCase();
+  return (
+    m.includes("nativedatabase") ||
+    m.includes("has been rejected") ||
+    m.includes("nullpointer") ||
+    m.includes("database is closed") ||
+    m.includes("not open") ||
+    m.includes("access to closed") ||
+    m.includes("shared object")
+  );
+}
+
+function esBaseOcupada(e) {
+  const m = String(e?.message || e || "").toLowerCase();
+  return m.includes("database is locked") || m.includes("sqlite_busy") || m.includes("busy");
+}
+
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function conReintento(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (esHandleInvalido(e)) {
+      console.log("[DB] Handle inválido, se reabre la base:", e?.message || e);
+      try {
+        _db?.closeSync?.();
+      } catch {}
+      _db = null;
+      return fn();
+    }
+    if (esBaseOcupada(e)) {
+      await esperar(250);
+      return fn();
+    }
+    throw e;
+  }
+}
+
 async function execAsync(sql) {
+  return conReintento(() => execAsyncRaw(sql));
+}
+
+async function runAsync(sql, params = []) {
+  return conReintento(() => runAsyncRaw(sql, params));
+}
+
+async function getFirstAsync(sql, params = []) {
+  return conReintento(() => getFirstAsyncRaw(sql, params));
+}
+
+async function getAllAsync(sql, params = []) {
+  return conReintento(() => getAllAsyncRaw(sql, params));
+}
+
+async function execAsyncRaw(sql) {
   const db = getDb();
   if (typeof db.execAsync === "function") {
     return db.execAsync(sql);
@@ -43,7 +108,7 @@ async function execAsync(sql) {
   });
 }
 
-async function runAsync(sql, params = []) {
+async function runAsyncRaw(sql, params = []) {
   const db = getDb();
   if (typeof db.runAsync === "function") {
     return db.runAsync(sql, params);
@@ -63,16 +128,16 @@ async function runAsync(sql, params = []) {
   });
 }
 
-async function getFirstAsync(sql, params = []) {
+async function getFirstAsyncRaw(sql, params = []) {
   const db = getDb();
   if (typeof db.getFirstAsync === "function") {
     return db.getFirstAsync(sql, params);
   }
-  const res = await getAllAsync(sql, params);
+  const res = await getAllAsyncRaw(sql, params);
   return Array.isArray(res) && res.length ? res[0] : null;
 }
 
-async function getAllAsync(sql, params = []) {
+async function getAllAsyncRaw(sql, params = []) {
   const db = getDb();
   if (typeof db.getAllAsync === "function") {
     return db.getAllAsync(sql, params);
@@ -135,25 +200,50 @@ export async function initDb() {
 /* =========================
    KV Cache helpers
    ========================= */
+// La caché se puede volver a bajar de SAP: si SQLite falla, se avisa en consola y la
+// pantalla sigue (nunca se queda trabada por un error de caché). Si el teléfono está
+// lleno, primero se libera espacio reconstruible y se reintenta.
+// EXCEPCIÓN: kv_cache también guarda trabajo del usuario (colas de reprogramación,
+// borradores). Para esas llaves el error SÍ se lanza: nunca se debe "perder en
+// silencio" ni leer como vacío (se sobrescribiría lo pendiente).
+const KV_PROTEGIDAS = ["reprog:outbox:", "reprog:statusMap:", "borrador:"];
+const esKvProtegida = (key) => KV_PROTEGIDAS.some((p) => String(key || "").startsWith(p));
+
 export async function cacheSet(key, jsonValue) {
   const value = JSON.stringify(jsonValue ?? null);
   const now = Date.now();
 
-  await runAsync(
-    `INSERT INTO kv_cache (key, value, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at;`,
-    [key, value, now]
-  );
-
-  return true;
+  try {
+    await conRescateDeEspacio(
+      () =>
+        runAsync(
+          `INSERT INTO kv_cache (key, value, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at;`,
+          [key, value, now]
+        ),
+      `kv_cache:${key}`
+    );
+    return true;
+  } catch (e) {
+    console.log("[DB][CACHE] No se pudo guardar", key, e?.message || e);
+    if (esKvProtegida(key)) throw e;
+    return false;
+  }
 }
 
 export async function cacheGet(key) {
-  const row = await getFirstAsync(
-    `SELECT value, updated_at FROM kv_cache WHERE key=?;`,
-    [key]
-  );
+  let row = null;
+  try {
+    row = await getFirstAsync(
+      `SELECT value, updated_at FROM kv_cache WHERE key=?;`,
+      [key]
+    );
+  } catch (e) {
+    console.log("[DB][CACHE] No se pudo leer", key, e?.message || e);
+    if (esKvProtegida(key)) throw e;
+    return null;
+  }
 
   if (!row) return null;
 
@@ -171,24 +261,64 @@ export async function cacheDelete(key) {
 /* =========================
    Auth KV helpers
    ========================= */
+// La sesión se guarda en SQLite y en un espejo en AsyncStorage. Si SQLite da error
+// (base dañada, handle inválido…), el login y la sesión offline siguen con el espejo:
+// antes un error de SQLite dejaba al mecánico sin poder entrar.
+const AUTH_ESPEJO = (k) => `@mitsu:authkv:${k}`;
+
 export async function authSet(key, value) {
-  await runAsync(
-    `INSERT INTO auth_kv (key, value)
-     VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
-    [key, String(value ?? "")]
-  );
+  const v = String(value ?? "");
+  let errSql = null;
+  try {
+    await runAsync(
+      `INSERT INTO auth_kv (key, value)
+       VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
+      [key, v]
+    );
+  } catch (e) {
+    errSql = e;
+    console.log("[DB][AUTH] SQLite no guardó", key, "→ se usa el espejo:", e?.message || e);
+  }
+  try {
+    await AsyncStorage.setItem(AUTH_ESPEJO(key), v);
+  } catch (e2) {
+    // Sólo falla si NO se pudo guardar en ningún lado
+    if (errSql) throw errSql;
+  }
 }
 
 export async function authGet(key) {
-  const row = await getFirstAsync(`SELECT value FROM auth_kv WHERE key=?;`, [key]);
-  return row ? row.value : null;
+  try {
+    const row = await getFirstAsync(`SELECT value FROM auth_kv WHERE key=?;`, [key]);
+    if (row) {
+      // Sesiones de antes del espejo: se copia una vez
+      AsyncStorage.getItem(AUTH_ESPEJO(key))
+        .then((m) => (m === null ? AsyncStorage.setItem(AUTH_ESPEJO(key), row.value) : null))
+        .catch(() => {});
+      return row.value;
+    }
+  } catch (e) {
+    console.log("[DB][AUTH] SQLite no leyó", key, "→ se usa el espejo:", e?.message || e);
+  }
+  try {
+    return await AsyncStorage.getItem(AUTH_ESPEJO(key));
+  } catch {
+    return null;
+  }
 }
 
 export async function authDel(keys = []) {
   for (const k of keys) {
-    await runAsync(`DELETE FROM auth_kv WHERE key=?;`, [k]);
+    try {
+      await runAsync(`DELETE FROM auth_kv WHERE key=?;`, [k]);
+    } catch (e) {
+      console.log("[DB][AUTH] SQLite no borró", k, e?.message || e);
+    }
   }
+  try {
+    await AsyncStorage.multiRemove(keys.map(AUTH_ESPEJO));
+  } catch {}
 }
 
 /* =========================

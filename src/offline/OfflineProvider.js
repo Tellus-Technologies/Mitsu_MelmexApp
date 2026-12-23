@@ -9,7 +9,7 @@ import React, {
   useCallback,
 } from "react";
 
-import { initDb, outboxReplaceRequestUrl } from "./db";
+import { initDb, outboxReplaceRequestUrl, outboxResetSending } from "./db";
 import { logStorageDiagnostics } from "./storageDiagnostics";
 import { limpiarAlmacenamiento, conRescateDeEspacio, revisarEspacioDisponible } from "./limpiezaAlmacenamiento";
 import { registrar as registrarBitacora, PASO } from "./bitacora";
@@ -50,6 +50,12 @@ export function OfflineProvider({ children, ensureValidToken }) {
         } catch {}
 
         await conRescateDeEspacio(() => initDb(), "initDb");
+
+        // Si la app se cerró a media transmisión, lo que quedó "enviando" vuelve a
+        // "pendiente" (antes se quedaba en el limbo y nunca se reenviaba)
+        try {
+          await outboxResetSending();
+        } catch {}
 
         // Respaldo de lo pendiente (y registro si la app se actualizó) antes de tocar colas
         try {

@@ -101,6 +101,18 @@ async function ordenesActivas(keys) {
     const noEnviados = parse(await AsyncStorage.getItem("pendingFailedSignaturePdfs:index")) || [];
     noEnviados.forEach((x) => activas.add(sinCeros(x?.orderId)));
   } catch {}
+  // Órdenes con datos de firma pendiente cuyo PDF firmado todavía NO se envía:
+  // se conservan siempre, aunque la orden ya no esté en la ventana (no se pierde la firma)
+  try {
+    const enviados = new Set(
+      (parse(await AsyncStorage.getItem("sentSignaturePdfs:index")) || []).map((x) => sinCeros(x?.orderId)),
+    );
+    keys
+      .filter((k) => k.startsWith("pendingSign:"))
+      .map((k) => sinCeros(k.slice("pendingSign:".length).split(":")[0]))
+      .filter((o) => o && !enviados.has(o))
+      .forEach((o) => activas.add(o));
+  } catch {}
   return activas;
 }
 
