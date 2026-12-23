@@ -3,11 +3,17 @@
 // teclado (react-native-keyboard-controller). Mismas props que ScrollView.
 // Los ScrollView horizontales se quedan como ScrollView normal.
 import React, { forwardRef } from "react";
-import { ScrollView as RNScrollView } from "react-native";
+import { Platform, ScrollView as RNScrollView } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 
 const ScrollConTeclado = forwardRef(function ScrollConTeclado(
-  { horizontal, keyboardShouldPersistTaps, bottomOffset = 32, ...props },
+  {
+    horizontal,
+    keyboardShouldPersistTaps,
+    keyboardDismissMode,
+    bottomOffset = 32,
+    ...props
+  },
   ref,
 ) {
   if (horizontal) {
@@ -25,6 +31,11 @@ const ScrollConTeclado = forwardRef(function ScrollConTeclado(
       ref={ref}
       bottomOffset={bottomOffset}
       keyboardShouldPersistTaps={keyboardShouldPersistTaps ?? "handled"}
+      // Sin barra "Listo": el teclado se baja al deslizar la pantalla o al
+      // tocar fuera del campo.
+      keyboardDismissMode={
+        keyboardDismissMode ?? (Platform.OS === "ios" ? "interactive" : "on-drag")
+      }
       {...props}
     />
   );
