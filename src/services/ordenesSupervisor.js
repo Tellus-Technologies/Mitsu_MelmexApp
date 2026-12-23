@@ -263,8 +263,14 @@ export async function fetchOrdenesSupervisor(
     let final = mapped;
     let cambiadas = null;
     if (usarDelta) {
+      // SAP puede regresar órdenes sin cambio real (cambio sin hora = "todo el día"):
+      // sólo cuentan como cambiadas las que llegan distintas a lo guardado.
+      const previas = new Map((cachedArray || []).map((o) => [idOrden(o), JSON.stringify(o)]));
       // Número de orden tal cual viene de SAP (con ceros): el detalle lo necesita así
-      cambiadas = mapped.map((o) => String(o?.orderid || "").trim()).filter(Boolean);
+      cambiadas = mapped
+        .filter((o) => previas.get(idOrden(o)) !== JSON.stringify(o))
+        .map((o) => String(o?.orderid || "").trim())
+        .filter(Boolean);
       const setCambiadas = new Set(mapped.map(idOrden).filter(Boolean));
       final = mezclarDelta(cachedArray, mapped).filter(
         (o) => !setCambiadas.has(idOrden(o)) || dentroDeRango(o, startDate, endDate),
@@ -283,7 +289,7 @@ export async function fetchOrdenesSupervisor(
     }
 
     if (usarDelta) {
-      console.log("[ORDENES SUP][DELTA] cambiaron:", cambiadas, "total:", final.length);
+      console.log("[ORDENES SUP][DELTA] SAP regresó:", mapped.length, "con cambio real:", cambiadas, "total:", final.length);
     } else {
       console.log("[ORDENES SUP OK] lista completa len:", final.length, "ej:", final[0]?.orderid || "—");
     }
