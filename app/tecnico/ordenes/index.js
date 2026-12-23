@@ -48,6 +48,8 @@ import {
    // FMS NUEVO - INICIO
   markLocalStatusPatchSent,
   overlayRecentStatusPatches,
+  extractEffectiveStatusCode,
+  hasSapReachedStatus,
   // FMS NUEVO - FIN
 } from "../../../src/offline/ordenesTecnicoLocalPatch";
 import { useAuth } from "../../../src/context/AuthContext";
@@ -640,6 +642,38 @@ async function updateQueueItem(userEmail, orderId, patch) {
 
 // Espera entre reintentos de un envío que no obtuvo respuesta.
 const SYNC_BACKOFF_MS = [15000, 30000, 60000, 120000, 300000];
+// FMS NUEVO - FIN
+
+// FMS NUEVO - INICIO
+// Candado del envío de check-in COMPARTIDO por toda la app. Antes vivía en un
+// useRef de la pantalla: si la lista se desmontaba y volvía a montar mientras
+// una foto se subía (hasta 3 min), la copia nueva no veía el candado y mandaba
+// el mismo check-in otra vez (SAP pegaba el anexo dos veces).
+let checkinSyncEnCurso = false;
+let checkinSyncPendiente = false;
+// Check-ins que SAP ya aceptó en esta sesión: nunca se reenvían aunque falle
+// la limpieza de la cola en el teléfono.
+const checkinsYaEnviados = new Set();
+// Mientras un envío está "en vuelo" otro intento no lo toca (cubre la app
+// suspendida o cerrada a medio envío). Pasado este tiempo se revisa SAP.
+const CHECKIN_EN_VUELO_MS = 4 * 60 * 1000;
+
+// ¿SAP ya tiene el check-in? El estatus y la foto viajan en el mismo envío,
+// así que si la orden ya está en 0100 (o más adelante) la foto ya entró.
+// Devuelve true/false, o null si no se pudo consultar.
+async function sapYaTieneCheckin(orderId, statusCode = "0100") {
+  try {
+    const res = await api.get(`/api/ordenes/sap/${orderId}`, { timeout: 20000 });
+    const sapCode = extractEffectiveStatusCode(res?.data || {});
+    return hasSapReachedStatus(sapCode, statusCode);
+  } catch (e) {
+    console.log("[CHECKIN][SYNC] No se pudo revisar SAP antes de reenviar:", {
+      orderId,
+      error: e?.message || String(e),
+    });
+    return null;
+  }
+}
 // FMS NUEVO - FIN
 
 export default function ListaOrdenesTecnico() {
@@ -1884,22 +1918,29 @@ const patchHistoricalStatus = (orderId, statusCode) => {
     async ({ force = false } = {}) => {
       if (!userEmail) return;
 
-      // Si ya hay un envío en curso, se vuelve a correr al terminar.
-      if (syncingRef.current) {
-        syncRerunRef.current = true;
+      // Si ya hay un envío en curso (en ESTA o en otra copia de la pantalla),
+      // se vuelve a correr al terminar.
+      if (checkinSyncEnCurso) {
+        checkinSyncPendiente = true;
         return;
       }
 
-      // El guardia se cierra ANTES de cualquier await; si no, varias llamadas
+      // El candado se cierra ANTES de cualquier await; si no, varias llamadas
       // simultáneas lo pasan y envían el mismo check-in varias veces.
-      syncingRef.current = true;
+      checkinSyncEnCurso = true;
 
-      const net = await NetInfo.fetch();
-      const online = !!(net?.isConnected && net?.isInternetReachable !== false);
+      // Si NetInfo fallara, el candado no debe quedarse cerrado para siempre.
+      let online = false;
+      try {
+        const net = await NetInfo.fetch();
+        online = !!(net?.isConnected && net?.isInternetReachable !== false);
+      } catch {
+        online = false;
+      }
 
       setIsOnline(online);
       if (!online) {
-        syncingRef.current = false;
+        checkinSyncEnCurso = false;
         return;
       }
 
@@ -1928,10 +1969,66 @@ const patchHistoricalStatus = (orderId, statusCode) => {
           // Respeta la espera entre reintentos (salvo "Sincronizar pendientes").
           if (!force && Number(item?.nextAttemptAt || 0) > Date.now()) continue;
 
+          // FMS NUEVO - INICIO
+          // Ya aceptado por SAP en esta sesión: solo falta limpiar la cola.
+          if (checkinsYaEnviados.has(orderId)) {
+            try { await removeFromQueue(userEmail, orderId); } catch {}
+            continue;
+          }
+
+          // Otro envío de este check-in sigue en vuelo: no se duplica.
+          const enVueloDesde = Number(item?.enviandoDesde || 0);
+          if (enVueloDesde && Date.now() - enVueloDesde < CHECKIN_EN_VUELO_MS) {
+            console.log("[CHECKIN][SYNC] Sigue en vuelo; no se reenvía:", { orderId });
+            continue;
+          }
+
+          // Si el intento anterior se quedó sin respuesta (timeout, se cayó la
+          // red o la app se cerró a medio envío), SAP pudo haberlo guardado.
+          // Antes de reenviar se pregunta a SAP.
+          if (item?.sinRespuesta || enVueloDesde) {
+            const yaEsta = await sapYaTieneCheckin(
+              orderId,
+              String(item?.statusCode || "0100"),
+            );
+
+            if (yaEsta === true) {
+              console.log("[CHECKIN][SYNC] SAP ya lo tenía; no se reenvía:", { orderId });
+              checkinsYaEnviados.add(orderId);
+              try { await markLocalStatusPatchSent(userEmail, orderId); } catch {}
+              scheduleStatusConfirmation({ userEmail, orderId });
+              try { await removeFromQueue(userEmail, orderId); } catch {}
+              try { await clearBulkId({ orderId, kind: "CHECKIN" }); } catch {}
+              FileSystem.deleteAsync(photoUri, { idempotent: true }).catch(() => {});
+              sentCount += 1;
+              continue;
+            }
+
+            // Sin poder consultar SAP no se arriesga un duplicado: se espera.
+            if (yaEsta === null) {
+              const attempts = Number(item?.attempts || 0) + 1;
+              const wait =
+                SYNC_BACKOFF_MS[Math.min(attempts - 1, SYNC_BACKOFF_MS.length - 1)];
+              await updateQueueItem(userEmail, orderId, {
+                attempts,
+                nextAttemptAt: Date.now() + wait,
+                enviandoDesde: 0,
+              });
+              continue;
+            }
+          }
+          // FMS NUEVO - FIN
+
           try {
             const b64 = await FileSystem.readAsStringAsync(photoUri, {
               encoding: FileSystem.EncodingType.Base64,
             });
+
+            // FMS NUEVO - INICIO
+            await updateQueueItem(userEmail, orderId, {
+              enviandoDesde: Date.now(),
+            });
+            // FMS NUEVO - FIN
 
             console.log("[CHECKIN][SYNC] Enviando:", {
               orderId,
@@ -1940,31 +2037,49 @@ const patchHistoricalStatus = (orderId, statusCode) => {
             });
 
             await postCheckinBulk(orderId, b64);
-
-            await markLocalStatusPatchSent(userEmail, orderId);
-            scheduleStatusConfirmation({ userEmail, orderId }); // sin await
-
-            await removeFromQueue(userEmail, orderId);
-            await FileSystem.deleteAsync(photoUri, { idempotent: true });
-            sentCount += 1;
           } catch (e) {
             const attempts = Number(item?.attempts || 0) + 1;
             const wait =
               SYNC_BACKOFF_MS[Math.min(attempts - 1, SYNC_BACKOFF_MS.length - 1)];
 
+            // FMS NUEVO - INICIO
+            // Sin respuesta HTTP = no sabemos si SAP lo guardó; el siguiente
+            // intento primero revisa SAP.
+            const sinRespuesta = !e?.response;
+            // FMS NUEVO - FIN
+
             await updateQueueItem(userEmail, orderId, {
               attempts,
               nextAttemptAt: Date.now() + wait,
               lastError: String(e?.message || e).slice(0, 120),
+              // FMS NUEVO - INICIO
+              enviandoDesde: 0,
+              sinRespuesta: sinRespuesta || !!item?.sinRespuesta,
+              // FMS NUEVO - FIN
             });
 
             console.log("[CHECKIN][SYNC] Sin éxito; se reintenta:", {
               orderId,
               attempts,
+              sinRespuesta,
               enSeg: Math.round(wait / 1000),
               error: e?.response?.data || e?.message || e,
             });
+            continue;
           }
+
+          // FMS NUEVO - INICIO
+          // SAP ya lo aceptó. A partir de aquí nada puede provocar un reenvío:
+          // la limpieza va aparte y un fallo en ella ya no regresa a la cola.
+          checkinsYaEnviados.add(orderId);
+          sentCount += 1;
+          try { await removeFromQueue(userEmail, orderId); } catch (err) {
+            console.log("[CHECKIN][SYNC] No se pudo limpiar la cola (no se reenvía):", err?.message);
+          }
+          try { await markLocalStatusPatchSent(userEmail, orderId); } catch {}
+          scheduleStatusConfirmation({ userEmail, orderId }); // sin await
+          FileSystem.deleteAsync(photoUri, { idempotent: true }).catch(() => {});
+          // FMS NUEVO - FIN
         }
 
         const q2 = await loadCheckinQueue(userEmail);
@@ -1986,10 +2101,10 @@ const patchHistoricalStatus = (orderId, statusCode) => {
         // Solo se actualiza la lista si algo se envió.
         if (sentCount > 0) await refreshOrdenes();
       } finally {
-        syncingRef.current = false;
+        checkinSyncEnCurso = false;
 
-        if (syncRerunRef.current) {
-          syncRerunRef.current = false;
+        if (checkinSyncPendiente) {
+          checkinSyncPendiente = false;
           Promise.resolve(syncRef.current?.()).catch(() => {});
         }
       }
