@@ -190,6 +190,28 @@ function dentroDeRango(o, startDate, endDate) {
   return true;
 }
 
+// Marca de dónde salió el arreglo (para el aviso de la pantalla)
+function etiquetar(arr, origen, updatedAt) {
+  const r = (Array.isArray(arr) ? arr : []).slice();
+  r.origen = origen; // "cache" | "offline" | "error" | "sap"
+  r.updatedAt = Number(updatedAt) || null;
+  r.cambiadas = null;
+  return r;
+}
+
+/** Lo guardado en el teléfono para un periodo (sin ir a SAP), o null. */
+export async function leerOrdenesSupervisorCache(startDate, endDate, mode = "range") {
+  const userKey = await getUserKeyFromStorage();
+  const key = cacheKeys.ordenesSupervisor({ userKey, start: startDate, end: endDate, mode });
+  try {
+    const cached = await cacheGet(key);
+    if (!Array.isArray(cached?.value)) return null;
+    return { data: cached.value, updatedAt: Number(cached.updatedAt) || null };
+  } catch {
+    return null;
+  }
+}
+
 /* ======================
    Export
    - force: lista completa (botón Recargar)
@@ -228,14 +250,14 @@ export async function fetchOrdenesSupervisor(
   // 1.1) si es reciente, no se vuelve a pedir (jalar la lista manda soloCambios)
   if (!force && !soloCambios && cachedArray && esReciente(cached?.updatedAt, TTL.LISTA)) {
     console.log("[ORDENES SUP] caché fresca:", key, "len:", cachedArray.length);
-    return cachedArray;
+    return etiquetar(cachedArray, "cache", cached?.updatedAt);
   }
 
   // 2) si no hay red -> cache
   const online = await isOnline();
   if (!online) {
     console.log("[ORDENES SUP OFFLINE] usando cache:", key, "len:", cachedArray?.length || 0);
-    return cachedArray || [];
+    return etiquetar(cachedArray, "offline", cached?.updatedAt);
   }
 
   // 3) hay red: fetch + cache
@@ -294,11 +316,11 @@ export async function fetchOrdenesSupervisor(
       console.log("[ORDENES SUP OK] lista completa len:", final.length, "ej:", final[0]?.orderid || "—");
     }
 
-    const out = final.slice();
+    const out = etiquetar(final, "sap", Date.now());
     out.cambiadas = cambiadas; // null = lista completa
     return out;
   } catch (e) {
     console.log("[ORDENES SUP ERROR] fallback cache:", e?.message || e);
-    return cachedArray || [];
+    return etiquetar(cachedArray, "error", cached?.updatedAt);
   }
 }

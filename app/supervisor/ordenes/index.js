@@ -27,7 +27,11 @@ import { router, useFocusEffect } from "expo-router";
 import DateTimePicker from "@react-native-community/datetimepicker";
 
 import { isOnline } from "../../../src/offline/net";
-import { fetchOrdenesSupervisor } from "../../../src/services/ordenesSupervisor";
+import {
+  fetchOrdenesSupervisor,
+  leerOrdenesSupervisorCache,
+} from "../../../src/services/ordenesSupervisor";
+import { buildOfflineWindow } from "../../../src/offline/ordenesTecnicoCache";
 import { ChipTipoOrden, FiltroTipoOrden, pasaFiltroTipo } from "../../../src/components/ordenes/TipoOrden";
 
 // Clase de la orden (SM02, SM05…) venga como venga del backend
@@ -71,13 +75,39 @@ const addDays = (date, days) => {
   return d;
 };
 
+// Periodo base guardado en el teléfono: el MISMO que el mecánico
+// (mes en curso completo + 15 días antes y 3 después). Elegir Día/Semana/Mes
+// dentro de él no consulta SAP; fuera de él se consulta aparte.
 const buildSupervisorWindow = (baseDate = new Date()) => {
-  const today = atStartOfDay(baseDate);
+  const w = buildOfflineWindow(baseDate);
+  return { start: atStartOfDay(w.start), end: atEndOfDay(w.end) };
+};
 
-  return {
-    start: atStartOfDay(addDays(today, -15)),
-    end: atEndOfDay(addDays(today, 15)),
-  };
+// El calendario a veces avisa al cerrarse con una fecha vacía (= 31/12/1969).
+// Sólo cuenta cuando el usuario de verdad tocó un día.
+function fechaElegida(e, date) {
+  if (e?.type && e.type !== "set") return false;
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return false;
+  return date.getFullYear() >= 2000;
+}
+
+const fechaValida = (d) =>
+  d instanceof Date && !Number.isNaN(d.getTime()) && d.getFullYear() >= 2000 ? d : null;
+
+// Accesos rápidos del selector de mes: anterior, actual y siguiente (igual que el mecánico)
+function mesesNavegables(base = new Date()) {
+  return [-1, 0, 1].map((d) => {
+    const f = new Date(base.getFullYear(), base.getMonth() + d, 1);
+    return { month: f.getMonth(), year: f.getFullYear(), delta: d };
+  });
+}
+
+// Texto corto "hace X min" para el aviso de consulta
+const formatAgo = (ts) => {
+  const min = Math.round((Date.now() - ts) / 60000);
+  if (min < 1) return "hace un momento";
+  if (min < 60) return `hace ${min} min`;
+  return `hace ${Math.round(min / 60)} h`;
 };
 
 const ymd = (d) => {
@@ -500,6 +530,15 @@ export default function ListaOrdenesSupervisor() {
   const [jalando, setJalando] = useState(false);
   const loadedRangeRef = useRef(null);
   const primerFocoRef = useRef(true);
+
+  // Periodos fuera del periodo base: se consultan aparte, igual que el mecánico
+  const [ordenesPeriodo, setOrdenesPeriodo] = useState([]);
+  const [periodoCargando, setPeriodoCargando] = useState(false);
+  const [periodoError, setPeriodoError] = useState(null);
+  const [periodoActualizado, setPeriodoActualizado] = useState(null);
+  const periodoReqRef = useRef(0);
+  const [verTodosMeses, setVerTodosMeses] = useState(false);
+  const [anioVista, setAnioVista] = useState(new Date().getFullYear());
   const initialWindowRef = useRef(buildSupervisorWindow());
   const [loadedRange, setLoadedRange] = useState(() => ({
     start: initialWindowRef.current.start,
@@ -562,6 +601,21 @@ export default function ListaOrdenesSupervisor() {
       end: null,
     };
   }, [dateMode, dayRef, weekStart, weekEnd, monthYear, yearOnly]);
+
+  // ¿El periodo elegido cae dentro del periodo base guardado?
+  const baseStr = useMemo(
+    () => ({ s: ymd(initialWindow.start), e: ymd(initialWindow.end) }),
+    [initialWindow],
+  );
+  const periodoEnBase = useMemo(() => {
+    const { start, end } = frontendDateFilter;
+    // Semana a medio elegir: se sigue viendo el periodo base
+    if (!(start instanceof Date) || !(end instanceof Date)) return true;
+    return ymd(start) >= baseStr.s && ymd(end) <= baseStr.e;
+  }, [frontendDateFilter, baseStr]);
+  const periodoKey = periodoEnBase
+    ? "base"
+    : `${ymd(frontendDateFilter.start)}|${ymd(frontendDateFilter.end)}`;
 
   const canLoadCurrentRange = useMemo(() => true, []);
 
@@ -704,6 +758,66 @@ export default function ListaOrdenesSupervisor() {
     [],
   );
 
+  // Periodo fuera del base: pinta al instante lo guardado y luego consulta SAP.
+  // La caché del servicio decide: fresca = no va a SAP; vencida = delta o completa.
+  const cargarPeriodo = useCallback(
+    async (start, end, { force = false, soloCambios = false } = {}) => {
+      if (!(start instanceof Date) || !(end instanceof Date)) return;
+
+      const reqId = ++periodoReqRef.current;
+      const esActual = () => reqId === periodoReqRef.current;
+      const sStr = ymd(start);
+      const eStr = ymd(end);
+
+      const guardado = await leerOrdenesSupervisorCache(sStr, eStr);
+      if (!esActual()) return;
+
+      if (guardado) {
+        setOrdenesPeriodo(guardado.data.map(normalizeOrdenItem).filter(Boolean));
+        setPeriodoActualizado(guardado.updatedAt);
+      } else {
+        setOrdenesPeriodo([]);
+        setPeriodoActualizado(null);
+      }
+      setPeriodoError(null);
+      setPeriodoCargando(true);
+
+      try {
+        const data = await fetchOrdenesSupervisor(sStr, eStr, "range", { force, soloCambios });
+        if (!esActual()) return;
+
+        const arr = Array.isArray(data) ? data : [];
+        setOrdenesPeriodo(arr.map(normalizeOrdenItem).filter(Boolean));
+        if (data?.updatedAt) setPeriodoActualizado(data.updatedAt);
+        if (data?.origen === "offline") setPeriodoError("offline");
+        else if (data?.origen === "error") setPeriodoError("request_error");
+
+        // Delta: se vuelve a pedir sólo el detalle de las que cambiaron
+        const cambiadas = Array.isArray(data?.cambiadas) ? data.cambiadas : null;
+        if (data?.origen === "sap" && cambiadas?.length) {
+          prefetchDetallesDeOrdenes(cambiadas, { force: true });
+        }
+      } catch (e) {
+        if (esActual()) setPeriodoError("request_error");
+      } finally {
+        if (esActual()) setPeriodoCargando(false);
+      }
+    },
+    [],
+  );
+
+  // Al elegir un periodo fuera del base se consulta aparte; dentro del base no se consulta
+  useEffect(() => {
+    if (periodoEnBase) {
+      periodoReqRef.current += 1; // descarta respuestas en vuelo
+      setPeriodoCargando(false);
+      setPeriodoError(null);
+      return;
+    }
+    cargarPeriodo(frontendDateFilter.start, frontendDateFilter.end);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodoKey]);
+
   const ensureRangeLoaded = useCallback(
     async (start, end) => {
       if (!(start instanceof Date) || !(end instanceof Date)) return;
@@ -727,24 +841,36 @@ export default function ListaOrdenesSupervisor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Botón Recargar: lista completa del periodo cargado (limpia también las reasignadas)
+  // Botón Recargar: lista completa (del periodo base o del periodo consultado aparte)
   const onRefresh = () => {
-    /*
-     * Recarga exactamente el periodo que ya está cargado.
-     * Así no vuelve a pedir automáticamente todo el año.
-     */
-    cargarRango(loadedRange.start, loadedRange.end, { force: true });
+    if (periodoEnBase) {
+      cargarRango(loadedRange.start, loadedRange.end, { force: true });
+    } else {
+      cargarPeriodo(frontendDateFilter.start, frontendDateFilter.end, { force: true });
+    }
   };
 
   // Jalar la lista: consulta SAP ya, pero sólo lo que cambió (delta)
   const onPull = async () => {
     setJalando(true);
     try {
-      await cargarRango(loadedRange.start, loadedRange.end, { soloCambios: true, silent: true });
+      if (periodoEnBase) {
+        await cargarRango(loadedRange.start, loadedRange.end, { soloCambios: true, silent: true });
+      } else {
+        await cargarPeriodo(frontendDateFilter.start, frontendDateFilter.end, { soloCambios: true });
+      }
     } finally {
       setJalando(false);
     }
   };
+
+  // Para el regreso a la pantalla (useFocusEffect lee siempre lo último)
+  const periodoEnBaseRef = useRef(true);
+  const filtroFechaRef = useRef(frontendDateFilter);
+  useEffect(() => {
+    periodoEnBaseRef.current = periodoEnBase;
+    filtroFechaRef.current = frontendDateFilter;
+  }, [periodoEnBase, frontendDateFilter]);
 
   // Al regresar a la pantalla: si la caché ya venció (o hubo un cambio), pide
   // sólo lo que cambió; si sigue fresca no va a SAP
@@ -758,15 +884,23 @@ export default function ListaOrdenesSupervisor() {
         primerFocoRef.current = false; // la carga inicial ya la hace el useEffect de arriba
         return;
       }
+      if (!periodoEnBaseRef.current) {
+        const f = filtroFechaRef.current;
+        if (f?.start && f?.end) cargarPeriodo(f.start, f.end);
+        return;
+      }
       const r = loadedRangeRef.current;
       if (r?.start && r?.end) cargarRango(r.start, r.end, { silent: true });
-    }, [cargarRango]),
+    }, [cargarRango, cargarPeriodo]),
   );
 
   const filteredOrdenes = useMemo(() => {
     const q = debouncedQuery.toLowerCase();
 
-    return ordenes.filter((o) => {
+    // Dentro del periodo base se filtra lo guardado; fuera, lo consultado aparte
+    const fuente = periodoEnBase ? ordenes : ordenesPeriodo;
+
+    return fuente.filter((o) => {
       const orderid = String(o?.orderid ?? "").toLowerCase();
       const eq = String(o?.equipment ?? "").toLowerCase();
       const nombre = String(o?.nombre_orden ?? "").toLowerCase();
@@ -831,12 +965,38 @@ export default function ListaOrdenesSupervisor() {
     });
   }, [
     ordenes,
+    ordenesPeriodo,
+    periodoEnBase,
     debouncedQuery,
     statusCatalog,
     selectedStatus,
     dateMode,
     frontendDateFilter,
   ]);
+
+  // Aviso del periodo consultado aparte (fuera del periodo base)
+  const statusBanner = useMemo(() => {
+    if (periodoEnBase) return null;
+    const hayDatos = ordenesPeriodo.length > 0;
+    if (periodoCargando) {
+      return { tone: "info", spinner: true, text: hayDatos ? "Actualizando desde SAP…" : "Consultando SAP…" };
+    }
+    if (periodoError === "offline") {
+      return {
+        tone: "warn",
+        text: hayDatos
+          ? "Sin conexión. Mostrando la última consulta de este periodo."
+          : "Sin conexión. Este periodo no está guardado en el dispositivo.",
+      };
+    }
+    if (periodoError === "request_error") {
+      return { tone: "error", text: "No se pudo consultar SAP. Toca Recargar para reintentar." };
+    }
+    if (periodoActualizado) {
+      return { tone: "ok", text: `Consultado ${formatAgo(periodoActualizado)}` };
+    }
+    return null;
+  }, [periodoEnBase, periodoCargando, periodoError, periodoActualizado, ordenesPeriodo.length]);
 
   const renderItem = ({ item }) => {
     const st = resolveUserstatus(
@@ -984,7 +1144,14 @@ export default function ListaOrdenesSupervisor() {
           <TouchableOpacity
             style={[styles.chip, dateMode === "day" && styles.chipActive]}
             onPress={() => {
+              // Si ya está en Día con el calendario abierto, el mismo botón lo cierra
+              if (dateMode === "day" && showDayPicker) {
+                setShowDayPicker(false);
+                return;
+              }
               setDateMode("day");
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
               setShowDayPicker(true);
               setShowMonthPicker(false);
               setShowYearPicker(false);
@@ -1004,6 +1171,8 @@ export default function ListaOrdenesSupervisor() {
             style={[styles.chip, dateMode === "weekRange" && styles.chipActive]}
             onPress={() => {
               setDateMode("weekRange");
+              setShowDayPicker(false);
+              setShowWeekEndPicker(false);
               setShowWeekStartPicker(true);
               setShowMonthPicker(false);
               setShowYearPicker(false);
@@ -1023,6 +1192,10 @@ export default function ListaOrdenesSupervisor() {
             style={[styles.chip, dateMode === "month" && styles.chipActive]}
             onPress={() => {
               setDateMode("month");
+              setShowDayPicker(false);
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
+              setVerTodosMeses(false);
               setShowMonthPicker(true);
               setShowYearPicker(false);
             }}
@@ -1041,6 +1214,9 @@ export default function ListaOrdenesSupervisor() {
             style={[styles.chip, dateMode === "year" && styles.chipActive]}
             onPress={() => {
               setDateMode("year");
+              setShowDayPicker(false);
+              setShowWeekStartPicker(false);
+              setShowWeekEndPicker(false);
               setShowYearPicker(true);
               setShowMonthPicker(false);
             }}
@@ -1091,69 +1267,50 @@ export default function ListaOrdenesSupervisor() {
             : ""}
         </Text>
 
-        {showDayPicker && (
+        {showDayPicker && dateMode === "day" && (
           <DateTimePicker
-            value={dayRef ?? new Date()}
+            value={fechaValida(dayRef) || new Date()}
             mode="date"
+            locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android" && e.type !== "set") {
-                setShowDayPicker(false);
-                return;
-              }
-
-              if (date) {
-                setDayRef(date);
-                ensureRangeLoaded(atStartOfDay(date), atEndOfDay(date));
-              }
-              setShowDayPicker(false); // al elegir se cierra (también en iPhone)
+              // Al elegir el día el calendario se cierra (también en iPhone)
+              setShowDayPicker(false);
+              if (!fechaElegida(e, date)) return;
+              setDayRef(date);
             }}
           />
         )}
 
-        {showWeekStartPicker && (
+        {showWeekStartPicker && dateMode === "weekRange" && (
           <DateTimePicker
-            value={weekStart ?? new Date()}
+            value={fechaValida(weekStart) || new Date()}
             mode="date"
+            locale="es-MX"
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android" && e.type !== "set") {
-                setShowWeekStartPicker(false);
-                return;
-              }
-
-              if (date) {
-                setWeekStart(date);
-                if (Platform.OS !== "ios") setShowWeekEndPicker(true);
-              }
-
-              setShowWeekStartPicker(false); // al elegir se cierra (también en iPhone)
+              setShowWeekStartPicker(false);
+              if (!fechaElegida(e, date)) return;
+              // Semana en un toque: el fin se pone solo a 7 días (se puede cambiar con "Fin")
+              const fin = new Date(date);
+              fin.setDate(fin.getDate() + 6);
+              setWeekStart(date);
+              setWeekEnd(fin);
             }}
           />
         )}
 
-        {showWeekEndPicker && (
+        {showWeekEndPicker && dateMode === "weekRange" && (
           <DateTimePicker
-            value={weekEnd ?? weekStart ?? new Date()}
+            value={fechaValida(weekEnd) || fechaValida(weekStart) || new Date()}
             mode="date"
-            minimumDate={weekStart ?? undefined}
+            locale="es-MX"
+            minimumDate={fechaValida(weekStart) || undefined}
             display={Platform.OS === "ios" ? "inline" : "default"}
             onChange={(e, date) => {
-              if (Platform.OS === "android" && e.type !== "set") {
-                setShowWeekEndPicker(false);
-                return;
-              }
-
-              if (date) {
-                setWeekEnd(date);
-
-                const start = weekStart ?? date;
-                ensureRangeLoaded(
-                  atStartOfDay(start),
-                  atEndOfDay(date),
-                );
-              }
-              setShowWeekEndPicker(false); // al elegir se cierra (también en iPhone)
+              setShowWeekEndPicker(false);
+              if (!fechaElegida(e, date)) return;
+              setWeekEnd(date);
             }}
           />
         )}
@@ -1177,7 +1334,10 @@ export default function ListaOrdenesSupervisor() {
           <View style={styles.rangeButtonsRow}>
             <TouchableOpacity
               style={styles.smallBtn}
-              onPress={() => setShowWeekStartPicker(true)}
+              onPress={() => {
+                setShowWeekEndPicker(false);
+                setShowWeekStartPicker(true);
+              }}
             >
               <Text style={styles.smallBtnText}>
                 Inicio: {weekStart ? weekStart.toLocaleDateString() : "—"}
@@ -1186,7 +1346,10 @@ export default function ListaOrdenesSupervisor() {
 
             <TouchableOpacity
               style={styles.smallBtn}
-              onPress={() => setShowWeekEndPicker(true)}
+              onPress={() => {
+                setShowWeekStartPicker(false);
+                setShowWeekEndPicker(true);
+              }}
             >
               <Text style={styles.smallBtnText}>
                 Fin: {weekEnd ? weekEnd.toLocaleDateString() : "—"}
@@ -1195,6 +1358,14 @@ export default function ListaOrdenesSupervisor() {
           </View>
         )}
       </View>
+
+      {/* Aviso de consulta a SAP (sólo periodos fuera del periodo base), igual que el mecánico */}
+      {statusBanner && (
+        <View style={[styles.syncBanner, styles[`syncBanner_${statusBanner.tone}`]]}>
+          {statusBanner.spinner && <ActivityIndicator size="small" color={COLORS.accent} />}
+          <Text style={styles.syncBannerText}>{statusBanner.text}</Text>
+        </View>
+      )}
 
       <Modal
         visible={showStatusModal}
@@ -1263,69 +1434,97 @@ export default function ListaOrdenesSupervisor() {
         visible={showMonthPicker && dateMode === "month"}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowMonthPicker(false)}
+        onRequestClose={() => {
+          setVerTodosMeses(false);
+          setShowMonthPicker(false);
+        }}
       >
         <Pressable
           style={styles.backdrop}
-          onPress={() => setShowMonthPicker(false)}
+          onPress={() => {
+            setVerTodosMeses(false);
+            setShowMonthPicker(false);
+          }}
         >
           <Pressable style={styles.modalCard} onPress={() => {}}>
-            <View style={styles.pickerRow}>
-              <TouchableOpacity
-                style={styles.pickerBtn}
-                onPress={() =>
-                  setMonthYear((s) => ({ ...s, year: s.year - 1 }))
-                }
-              >
-                <Text style={styles.pickerBtnText}>‹</Text>
-              </TouchableOpacity>
+            {!verTodosMeses ? (
+              <>
+                <Text style={[styles.pickerTitle, { textAlign: "center", marginBottom: 10 }]}>
+                  Elige el mes
+                </Text>
 
-              <Text style={styles.pickerTitle}>{monthYear.year}</Text>
-
-              <TouchableOpacity
-                style={styles.pickerBtn}
-                onPress={() =>
-                  setMonthYear((s) => ({ ...s, year: s.year + 1 }))
-                }
-              >
-                <Text style={styles.pickerBtnText}>›</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.monthGrid}>
-              {MONTHS.map((m, idx) => {
-                const active =
-                  idx === monthYear.month && monthYear.year === yearOnly;
-
-                return (
-                  <TouchableOpacity
-                    key={m}
-                    style={[styles.monthCell, active && styles.monthCellActive]}
-                    onPress={() => {
-                      const selectedMonth = new Date(monthYear.year, idx, 1);
-
-                      setMonthYear({ month: idx, year: monthYear.year });
-                      setYearOnly(monthYear.year);
-                      setShowMonthPicker(false);
-
-                      ensureRangeLoaded(
-                        startOfMonth(selectedMonth),
-                        endOfMonth(selectedMonth),
-                      );
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.monthCellText,
-                        active && styles.monthCellTextActive,
-                      ]}
+                {mesesNavegables().map((m) => {
+                  const active = m.month === monthYear.month && m.year === monthYear.year;
+                  return (
+                    <TouchableOpacity
+                      key={`${m.year}-${m.month}`}
+                      style={[styles.mesOpcion, active && styles.monthCellActive]}
+                      onPress={() => {
+                        setMonthYear({ month: m.month, year: m.year });
+                        setYearOnly(m.year);
+                        setShowMonthPicker(false);
+                      }}
                     >
-                      {m}
-                    </Text>
+                      <Text style={[styles.mesOpcionTexto, active && styles.monthCellTextActive]}>
+                        {MONTHS[m.month]} {m.year}
+                      </Text>
+                      <Text style={[styles.mesOpcionSub, active && styles.monthCellTextActive]}>
+                        {m.delta === 0 ? "Este mes" : m.delta < 0 ? "Mes anterior" : "Mes siguiente"}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <TouchableOpacity
+                  onPress={() => {
+                    setAnioVista(monthYear.year);
+                    setVerTodosMeses(true);
+                  }}
+                  style={styles.otroMesBtn}
+                >
+                  <Ionicons name="calendar-outline" size={16} color={COLORS.accent} />
+                  <Text style={styles.otroMesTxt}>Ver otro mes…</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <View style={styles.pickerRow}>
+                  <TouchableOpacity style={styles.pickerBtn} onPress={() => setAnioVista((y) => y - 1)}>
+                    <Text style={styles.pickerBtnText}>‹</Text>
                   </TouchableOpacity>
-                );
-              })}
-            </View>
+
+                  <Text style={styles.pickerTitle}>{anioVista}</Text>
+
+                  <TouchableOpacity style={styles.pickerBtn} onPress={() => setAnioVista((y) => y + 1)}>
+                    <Text style={styles.pickerBtnText}>›</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.monthGrid}>
+                  {MONTHS.map((m, idx) => {
+                    const active = idx === monthYear.month && anioVista === monthYear.year;
+                    return (
+                      <TouchableOpacity
+                        key={m}
+                        style={[styles.monthCell, active && styles.monthCellActive]}
+                        onPress={() => {
+                          setMonthYear({ month: idx, year: anioVista });
+                          setYearOnly(anioVista);
+                          setVerTodosMeses(false);
+                          setShowMonthPicker(false);
+                        }}
+                      >
+                        <Text style={[styles.monthCellText, active && styles.monthCellTextActive]}>{m}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.otroMesNota}>
+                  Los meses fuera de tu periodo son sólo de consulta: necesitan internet.
+                </Text>
+              </>
+            )}
           </Pressable>
         </Pressable>
       </Modal>
@@ -1361,11 +1560,6 @@ export default function ListaOrdenesSupervisor() {
                     onPress={() => {
                       setYearOnly(year);
                       setShowYearPicker(false);
-
-                      ensureRangeLoaded(
-                        startOfYear(year),
-                        endOfYear(year),
-                      );
                     }}
                   >
                     <Text
@@ -1428,7 +1622,9 @@ export default function ListaOrdenesSupervisor() {
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <Text style={styles.emptyText}>
-              {debouncedQuery
+              {!periodoEnBase && periodoCargando
+                ? "Consultando SAP…"
+                : debouncedQuery
                 ? "No se encontraron órdenes con ese criterio."
                 : "No hay órdenes en este rango."}
             </Text>
@@ -1930,4 +2126,44 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "800",
   },
+
+  // Selector de mes (igual que el mecánico)
+  mesOpcion: {
+    borderWidth: 1,
+    borderColor: "#D0D5DD",
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+    alignItems: "center",
+  },
+  mesOpcionTexto: { fontSize: 17, fontWeight: "800", color: "#101828" },
+  mesOpcionSub: { fontSize: 12.5, fontWeight: "600", color: "#667085", marginTop: 2 },
+  otroMesBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+  },
+  otroMesTxt: { fontSize: 15, fontWeight: "700", color: COLORS.accent },
+  otroMesNota: { fontSize: 12, color: "#667085", textAlign: "center", marginTop: 8 },
+
+  // Aviso de consulta a SAP (igual que el mecánico)
+  syncBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginHorizontal: 12,
+    marginTop: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  syncBanner_info: { backgroundColor: "#E3F2FD", borderColor: COLORS.accent },
+  syncBanner_warn: { backgroundColor: "#FFF7E6", borderColor: "#F5C26B" },
+  syncBanner_error: { backgroundColor: "#FDECEC", borderColor: "#EB5757" },
+  syncBanner_ok: { backgroundColor: "#F2FCF5", borderColor: "#D3EEDC" },
+  syncBannerText: { color: COLORS.title, fontSize: 12, fontWeight: "700", flex: 1 },
 });
