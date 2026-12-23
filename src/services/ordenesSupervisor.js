@@ -263,8 +263,9 @@ export async function fetchOrdenesSupervisor(
     let final = mapped;
     let cambiadas = null;
     if (usarDelta) {
-      cambiadas = mapped.map(idOrden).filter(Boolean);
-      const setCambiadas = new Set(cambiadas);
+      // Número de orden tal cual viene de SAP (con ceros): el detalle lo necesita así
+      cambiadas = mapped.map((o) => String(o?.orderid || "").trim()).filter(Boolean);
+      const setCambiadas = new Set(mapped.map(idOrden).filter(Boolean));
       final = mezclarDelta(cachedArray, mapped).filter(
         (o) => !setCambiadas.has(idOrden(o)) || dentroDeRango(o, startDate, endDate),
       );
