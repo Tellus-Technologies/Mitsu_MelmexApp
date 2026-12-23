@@ -123,9 +123,85 @@ function mapOrdenToUi(o) {
 }
 
 /* ======================
-   Export
+   Delta por ChangedOn (mismo esquema que el mecánico y los avisos)
+   - Una vez al día (y con Recargar) se baja la lista completa del rango.
+   - Después sólo se piden las órdenes que cambiaron desde el ancla
+     (el ChangedOn más alto que regresó SAP, menos 10 min de margen).
+   - Si SAP no regresa ChangedOn, todo sigue como antes (lista completa).
    ====================== */
-export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range", { force = false } = {}) {
+const DELTA_MARGEN_MIN = 10;
+const deltaKeyDe = (key) => `${key}:delta`;
+
+const pad2 = (n) => String(n).padStart(2, "0");
+const hoyYmd = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+
+function restarMinutosSap(ts, minutos) {
+  const t = String(ts || "").replace(/\D/g, "").padEnd(14, "0");
+  const d = new Date(
+    Number(t.slice(0, 4)),
+    Number(t.slice(4, 6)) - 1,
+    Number(t.slice(6, 8)),
+    Number(t.slice(8, 10)),
+    Number(t.slice(10, 12)),
+    Number(t.slice(12, 14)),
+  );
+  if (Number.isNaN(d.getTime())) return t;
+  d.setMinutes(d.getMinutes() - minutos);
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+}
+
+function maxChangedOn(filas = [], actual = "") {
+  let max = String(actual || "");
+  (Array.isArray(filas) ? filas : []).forEach((f) => {
+    const v = String(f?.changed_on || f?.ChangedOn || f?._raw?.ChangedOn || "").replace(/\D/g, "");
+    if (v.length >= 14 && v > max) max = v;
+  });
+  return max || "";
+}
+
+const idOrden = (o) => String(o?.orderid || o?.Orderid || "").trim().replace(/^0+(?=\d)/, "");
+
+function mezclarDelta(guardadas = [], cambiadas = []) {
+  const porId = new Map();
+  (Array.isArray(guardadas) ? guardadas : []).forEach((o) => {
+    const k = idOrden(o);
+    if (k) porId.set(k, o);
+  });
+  (Array.isArray(cambiadas) ? cambiadas : []).forEach((o) => {
+    const k = idOrden(o);
+    if (k) porId.set(k, { ...(porId.get(k) || {}), ...o });
+  });
+  return Array.from(porId.values());
+}
+
+// Fecha SAP (ms a medianoche UTC) -> "YYYY-MM-DD", igual que el filtro del backend
+const ymdUtc = (ms) =>
+  typeof ms === "number" && !Number.isNaN(ms) ? new Date(ms).toISOString().slice(0, 10) : "";
+
+// Misma regla que la API: StartDate >= inicio y FinishDate <= fin
+function dentroDeRango(o, startDate, endDate) {
+  const a = ymdUtc(o?.startdate);
+  const b = ymdUtc(o?.finishdate);
+  if (a && a < startDate) return false;
+  if (b && b > endDate) return false;
+  return true;
+}
+
+/* ======================
+   Export
+   - force: lista completa (botón Recargar)
+   - soloCambios: va a SAP aunque la caché esté fresca, pero sólo pide lo que cambió
+   El arreglo que regresa trae .cambiadas (ids) cuando se usó delta.
+   ====================== */
+export async function fetchOrdenesSupervisor(
+  startDate,
+  endDate,
+  mode = "range",
+  { force = false, soloCambios = false } = {},
+) {
   // ✅ userKey real (no depende de "correo" inexistente)
   const userKey = await getUserKeyFromStorage();
 
@@ -140,8 +216,17 @@ export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range",
   const cached = await cacheGet(key);
   const cachedArray = Array.isArray(cached?.value) ? cached.value : null;
 
-  // 1.1) si es reciente, no se vuelve a pedir (jalar para refrescar manda force)
-  if (!force && cachedArray && esReciente(cached?.updatedAt, TTL.LISTA)) {
+  // Datos del delta de este rango
+  let meta = null;
+  try {
+    meta = (await cacheGet(deltaKeyDe(key)))?.value || null;
+  } catch {}
+  const hoy = hoyYmd();
+  const usarDelta =
+    !force && !!cachedArray?.length && !!meta?.ancla && meta?.fullDia === hoy;
+
+  // 1.1) si es reciente, no se vuelve a pedir (jalar la lista manda soloCambios)
+  if (!force && !soloCambios && cachedArray && esReciente(cached?.updatedAt, TTL.LISTA)) {
     console.log("[ORDENES SUP] caché fresca:", key, "len:", cachedArray.length);
     return cachedArray;
   }
@@ -160,6 +245,7 @@ export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range",
     // ⚠️ tu backend pide "user". Antes tú mandabas "correo".
     // Aquí mandamos userKey (email/correo/oid). Ajusta si tu API exige otra cosa.
     const params = { start: startDate, end: endDate, mode, user: userKey };
+    if (usarDelta) params.changedSince = restarMinutosSap(meta.ancla, DELTA_MARGEN_MIN);
 
     console.log("[ORDENES SUP URL]", `${api.defaults?.baseURL || ""}${url}`, params);
 
@@ -171,11 +257,39 @@ export async function fetchOrdenesSupervisor(startDate, endDate, mode = "range",
     // normaliza SIEMPRE
     const mapped = rawArr.map(mapOrdenToUi).filter((x) => x?.orderid);
 
-    // cachea lo normalizado
-    await cacheSet(key, mapped);
+    // Delta: las cambiadas reemplazan a las guardadas; si una cambió de fecha
+    // y ya no cae en el rango, se quita (las reasignadas se limpian con la
+    // lista completa del día siguiente o con Recargar)
+    let final = mapped;
+    let cambiadas = null;
+    if (usarDelta) {
+      cambiadas = mapped.map(idOrden).filter(Boolean);
+      const setCambiadas = new Set(cambiadas);
+      final = mezclarDelta(cachedArray, mapped).filter(
+        (o) => !setCambiadas.has(idOrden(o)) || dentroDeRango(o, startDate, endDate),
+      );
+    }
 
-    console.log("[ORDENES SUP OK] len:", mapped.length, "ej:", mapped[0]?.orderid || "—");
-    return mapped;
+    // cachea lo normalizado
+    await cacheSet(key, final);
+
+    // Ancla nueva = el ChangedOn más alto (hora del servidor SAP)
+    const ancla = maxChangedOn(mapped, usarDelta ? meta.ancla : "");
+    if (!usarDelta) {
+      await cacheSet(deltaKeyDe(key), { ancla, fullDia: ancla ? hoy : null });
+    } else if (ancla && ancla !== meta.ancla) {
+      await cacheSet(deltaKeyDe(key), { ancla, fullDia: meta.fullDia });
+    }
+
+    if (usarDelta) {
+      console.log("[ORDENES SUP][DELTA] cambiaron:", cambiadas, "total:", final.length);
+    } else {
+      console.log("[ORDENES SUP OK] lista completa len:", final.length, "ej:", final[0]?.orderid || "—");
+    }
+
+    const out = final.slice();
+    out.cambiadas = cambiadas; // null = lista completa
+    return out;
   } catch (e) {
     console.log("[ORDENES SUP ERROR] fallback cache:", e?.message || e);
     return cachedArray || [];

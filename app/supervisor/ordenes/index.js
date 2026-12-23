@@ -23,7 +23,7 @@ import {
 import ScrollView from "../../../src/components/teclado/ScrollConTeclado";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../src/components/Header";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import DateTimePicker from "@react-native-community/datetimepicker";
 
 import { isOnline } from "../../../src/offline/net";
@@ -379,7 +379,7 @@ function normalizeOrdenItem(item) {
 const PREFETCH_LIMIT = 25;
 const PREFETCH_CONCURRENCY = 3;
 
-async function prefetchDetallesDeOrdenes(orderIds = []) {
+async function prefetchDetallesDeOrdenes(orderIds = [], { force = false } = {}) {
   const online = await isOnline();
   if (!online) return;
 
@@ -394,8 +394,8 @@ async function prefetchDetallesDeOrdenes(orderIds = []) {
       const id = ids[idx];
 
       try {
-        await fetchOrdenDetalleSupervisor(id);
-        await fetchOperacionesSupervisor(id);
+        await fetchOrdenDetalleSupervisor(id, { force });
+        await fetchOperacionesSupervisor(id, { force });
       } catch (e) {}
     }
   };
@@ -496,6 +496,10 @@ export default function ListaOrdenesSupervisor() {
 
   const requestIdRef = useRef(0);
   const lastPrefetchKeyRef = useRef("");
+  // Pull-to-refresh: pide a SAP sólo lo que cambió (delta) sin ocultar la lista
+  const [jalando, setJalando] = useState(false);
+  const loadedRangeRef = useRef(null);
+  const primerFocoRef = useRef(true);
   const initialWindowRef = useRef(buildSupervisorWindow());
   const [loadedRange, setLoadedRange] = useState(() => ({
     start: initialWindowRef.current.start,
@@ -618,13 +622,14 @@ export default function ListaOrdenesSupervisor() {
   );
 
   const cargarRango = useCallback(
-    async (start, end, { force = false } = {}) => {
+    async (start, end, { force = false, soloCambios = false, silent = false } = {}) => {
       if (!(start instanceof Date) || !(end instanceof Date)) return;
 
       const currentRequestId = ++requestIdRef.current;
 
       try {
-        setLoading(true);
+        // silent: actualiza sin cambiar la lista por el spinner (jalar / regresar a la pantalla)
+        if (!silent) setLoading(true);
 
         const sStr = ymd(start);
         const eStr = ymd(end);
@@ -636,7 +641,8 @@ export default function ListaOrdenesSupervisor() {
          * la caché exacta de ese rango. Si nunca se consultó antes,
          * simplemente regresará un arreglo vacío.
          */
-        const data = await fetchOrdenesSupervisor(sStr, eStr, "range", { force });
+        const data = await fetchOrdenesSupervisor(sStr, eStr, "range", { force, soloCambios });
+        const cambiadas = Array.isArray(data?.cambiadas) ? data.cambiadas : null;
 
         if (currentRequestId !== requestIdRef.current) return;
 
@@ -647,7 +653,7 @@ export default function ListaOrdenesSupervisor() {
 
         const normalized = arr.map(normalizeOrdenItem).filter(Boolean);
 
-        if (!online && normalized.length === 0 && !force) {
+        if (!online && normalized.length === 0 && !force && !silent) {
           Alert.alert(
             "Sin conexión",
             "Este periodo no está disponible en la caché. Conéctate a internet para consultarlo.",
@@ -661,7 +667,10 @@ export default function ListaOrdenesSupervisor() {
           end: atEndOfDay(end),
         });
 
-        if (online && normalized.length) {
+        if (online && cambiadas) {
+          // Delta: sólo se vuelve a pedir el detalle de las órdenes que cambiaron
+          if (cambiadas.length) prefetchDetallesDeOrdenes(cambiadas, { force: true });
+        } else if (online && normalized.length) {
           const prefetchKey = `${sStr}|${eStr}|${normalized.length}`;
 
           if (lastPrefetchKeyRef.current !== prefetchKey) {
@@ -685,7 +694,7 @@ export default function ListaOrdenesSupervisor() {
           error?.message || error,
         );
 
-        setOrdenes([]);
+        if (!silent) setOrdenes([]);
       } finally {
         if (currentRequestId === requestIdRef.current) {
           setLoading(false);
@@ -718,6 +727,7 @@ export default function ListaOrdenesSupervisor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Botón Recargar: lista completa del periodo cargado (limpia también las reasignadas)
   const onRefresh = () => {
     /*
      * Recarga exactamente el periodo que ya está cargado.
@@ -725,6 +735,33 @@ export default function ListaOrdenesSupervisor() {
      */
     cargarRango(loadedRange.start, loadedRange.end, { force: true });
   };
+
+  // Jalar la lista: consulta SAP ya, pero sólo lo que cambió (delta)
+  const onPull = async () => {
+    setJalando(true);
+    try {
+      await cargarRango(loadedRange.start, loadedRange.end, { soloCambios: true, silent: true });
+    } finally {
+      setJalando(false);
+    }
+  };
+
+  // Al regresar a la pantalla: si la caché ya venció (o hubo un cambio), pide
+  // sólo lo que cambió; si sigue fresca no va a SAP
+  useEffect(() => {
+    loadedRangeRef.current = loadedRange;
+  }, [loadedRange]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (primerFocoRef.current) {
+        primerFocoRef.current = false; // la carga inicial ya la hace el useEffect de arriba
+        return;
+      }
+      const r = loadedRangeRef.current;
+      if (r?.start && r?.end) cargarRango(r.start, r.end, { silent: true });
+    }, [cargarRango]),
+  );
 
   const filteredOrdenes = useMemo(() => {
     const q = debouncedQuery.toLowerCase();
@@ -1386,6 +1423,8 @@ export default function ListaOrdenesSupervisor() {
           }
           keyExtractor={(it, idx) => `${String(it.orderid)}-${idx}`}
           renderItem={renderItem}
+          refreshing={jalando}
+          onRefresh={onPull}
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <Text style={styles.emptyText}>
