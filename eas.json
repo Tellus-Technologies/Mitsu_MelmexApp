@@ -24,6 +24,12 @@
         "track": "production",
         "releaseStatus": "completed"
       }
+    },
+    "prueba": {
+      "android": {
+        "track": "internal",
+        "releaseStatus": "completed"
+      }
     }
   }
 }
