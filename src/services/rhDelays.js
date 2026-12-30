@@ -6,7 +6,7 @@
 import api from "./api";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/ProcessingDelaysSet";
-const QAS_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 const soloNumeros = valor => String(valor ?? "").trim();
 const nominaCanonica = valor => {
   const n = soloNumeros(valor);
@@ -70,7 +70,7 @@ export async function consultarRetardosRH({ personalNumber, fechaJornada, signal
 
   // Axios rechaza los códigos HTTP distintos de 2xx; no se transforman en cero.
   const response = await api.get(ENDPOINT, {
-    baseURL: QAS_BASE,
+    baseURL: PRO_BASE,
     params: { $filter: filter, $format: "json" },
     signal,
     timeout: 45000,

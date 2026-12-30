@@ -8,7 +8,7 @@ import api from "./api";
 import { codigoModalidadRH, TIPOS_RH, evaluarMarcacionRH, obtenerTurnoDelDia } from "./rhPolicies";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/AttendanceRecordSet";
-const RH_QAS_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 export const RH_REGISTER_TYPES = TIPOS_RH;
 const pad2 = x => String(x).padStart(2, "0");
 const coord = n => {
@@ -127,7 +127,7 @@ export async function enviarMarcacionRH(payload) {
   // Diagnóstico solo para desarrollo. NO imprime encabezados ni tokens.
   // Evita compartir los logs completos sin ocultar nombre, correo, nómina y coordenadas.
   if (__DEV__) {
-    console.log("[RRHH][ASISTENCIA][URL]", `${RH_QAS_BASE}${ENDPOINT}`);
+    console.log("[RRHH][ASISTENCIA][URL]", `${RH_PRO_BASE}${ENDPOINT}`);
     console.log("[RRHH][ASISTENCIA][JSON ENVIADO]", JSON.stringify(payloadParaEnvio, null, 2));
   }
 
@@ -135,7 +135,7 @@ export async function enviarMarcacionRH(payload) {
   try {
     // Sin reintentos automáticos para no generar duplicados tras un timeout.
     response = await api.post(ENDPOINT, payloadParaEnvio, {
-      baseURL: RH_QAS_BASE,
+      baseURL: RH_PRO_BASE,
       headers: { "Content-Type": "application/json", Accept: "application/json" }, timeout: 45000,
     });
   } catch (error) {

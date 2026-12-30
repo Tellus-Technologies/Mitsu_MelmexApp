@@ -2,7 +2,7 @@
 // Consulta de EmployeeSet en SAP QAS mediante api.js (token Azure de la app).
 import api from "./api";
 const EMPLOYEE_SET = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/EmployeeSet";
-const RH_QAS_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 
 export function prepararBusquedaEmpleadoRH(identificador) {
   const texto = String(identificador ?? "").trim();
@@ -66,7 +66,7 @@ export async function obtenerEmpleadoRH(identificador) {
       let response;
       try {
         response = await api.get(EMPLOYEE_SET, {
-          baseURL: RH_QAS_BASE,
+          baseURL: RH_PRO_BASE,
           params: { $filter: consultas[i], $format: "json" },
           timeout: 45000,
         });

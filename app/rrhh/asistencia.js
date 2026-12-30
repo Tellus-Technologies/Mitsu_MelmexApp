@@ -1,5 +1,5 @@
 // app/rrhh/asistencia.js
-// Check-in QAS: se selecciona modalidad ANTES de la entrada, y se bloquea tras el primer POST.
+// Check-in PRO: se selecciona modalidad ANTES de la entrada, y se bloquea tras el primer POST.
 // Confianza X: PR / HO / VN; sindicalizado Y: solo PR.
 // Estado de jornada basado en acuses locales; ABAP debe validar duplicados en backend.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -314,7 +314,7 @@ export default function RHAsistencia() {
       } catch (e) {
         if (activo) {
           const message = String(e?.message || "");
-          setError(/SAP|QAS|EmployeeSet|AsyncStorage|ScheduleDetail|HTTP/i.test(message)
+          setError(/SAP|PRO|EmployeeSet|AsyncStorage|ScheduleDetail|HTTP/i.test(message)
             ? "No pudimos cargar tu información. Intenta de nuevo o consulta con Recursos Humanos."
             : message || "No pudimos cargar tu asistencia.");
         }
@@ -1220,7 +1220,7 @@ const duracionComidaSeg = duracionComidaMin !== null
     const remotos = movimientosDesdeHistoryRH(estado.resumen.jornadaSAP, turn);
     // Revalidacion previa al POST: se usa lo que SAP devuelve AHORA.
     // Un recibo historico 'accepted' en AsyncStorage no sustituye al GET
-    // (por ejemplo si la marcacion fue eliminada en SAP QAS).
+    // (por ejemplo si la marcacion fue eliminada en SAP PRO).
     const combinados = [
       ...activos.filter(r => r.sapState !== "accepted"), ...remotos,
     ].filter(r => !(

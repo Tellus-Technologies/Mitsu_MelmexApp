@@ -7,7 +7,7 @@ const debug = (evento, detalle) => {
   if (__DEV__) console.log("[PERMISOS]" + evento, detalle);
 };
 
-const SAP_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const SAP_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 const ODATA = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV";
 
 // Nunca seguimos una URL absoluta de __next de SAP: puede referir a un host interno.

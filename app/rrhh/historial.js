@@ -1,5 +1,5 @@
 // app/rrhh/historial.js
-// Historial de asistencias RRHH: consultas SAP QAS por día, mes o año.
+// Historial de asistencias RRHH: consultas SAP PRO por día, mes o año.
 // Cada tarjeta representa WorkDate y muestra las cuatro horas consolidadas.
 // No utiliza AsyncStorage y no modifica marcaciones existentes.
 import React, { useCallback, useEffect, useRef, useState } from "react";

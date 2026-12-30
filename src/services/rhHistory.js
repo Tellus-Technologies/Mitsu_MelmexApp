@@ -9,7 +9,7 @@ import { consolidarJornadasNocturnasRH, esHorarioNocturnoRH,
   movimientosDesdeHistoryRH } from "./rhBusinessRules";
 
 const HISTORY_SET = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/AttendanceHistorySet";
-const RH_QAS_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 const MAX_PAGES = 80;
 const pad2 = value => String(value).padStart(2, "0");
 const str = value => String(value ?? "").trim();
@@ -173,7 +173,7 @@ async function consultaFiltrada(filter, signal) {
   const vistas = new Set();
   for (let pagina = 0; pagina < MAX_PAGES; pagina++) {
     const response = await api.get(HISTORY_SET, {
-      baseURL: RH_QAS_BASE, params, timeout: 45000, signal,
+      baseURL: RH_PRO_BASE, params, timeout: 45000, signal,
     });
     const { resultados, siguiente } = extraerRespuesta(response.data);
     todas.push(...resultados);
