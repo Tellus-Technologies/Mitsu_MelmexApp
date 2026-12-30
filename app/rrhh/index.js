@@ -7,8 +7,8 @@
  import { Ionicons } from '@expo/vector-icons';
  import NetInfo from '@react-native-community/netinfo';
  import { router } from 'expo-router';
- import { useSapEmployee } from '../../src/context/SapEmployeeContext';
- import { clasificarEmpleadoRH } from '../../src/services/rhPolicies';
+ import { useSapEmployee } from "../../src/context/SapEmployeeContext";
+ import { clasificarEmpleadoRH } from "../../src/services/rhPolicies";
  import {
    consultarPreferenciaRecordatoriosRH,
    activarRecordatoriosRH,
@@ -16,7 +16,7 @@
    identidadRecordatoriosRH,
    listarRecordatoriosProgramadosRH,
    programarPruebaRecordatorioRH,
- } from '../../src/rrhh/notifications/rhReminderScheduler';
+ } from "../../src/rrhh/notifications/rhReminderScheduler";
 
  const C = {
    bg: '#F6F7F9', white: '#FFFFFF', ink: '#202733', sub: '#697586',
@@ -107,7 +107,7 @@
      const identidadAlInicio = identidad;
      const activar = !recordatoriosActivos;
      if (activar && (!policy?.habilitado || origenPerfil !== 'sap')) {
-       Alert.alert('Conéctate a SAP', 'Para activar recordatorios necesitamos validar primero el perfil y horario de esta cuenta en SAP.');
+       Alert.alert('Conéctate a internet', 'Para activar tus recordatorios, necesitamos verificar tu perfil y horario laboral.');
        return;
      }
      setCambiandoRecordatorios(true);
@@ -117,7 +117,7 @@
          const r = await activarRecordatoriosRH({ empleado: employee, email: correoCuenta, origenPerfil });
          if (identidadRecordatoriosRH(employee, correoCuenta) === identidadAlInicio) setRecordatoriosActivos(true);
          Alert.alert('Recordatorios activados',
-           `Se programaron ${r.programados} avisos para los próximos 7 días, según tu horario SAP. ` +
+           `Se programaron ${r.programados} avisos para los próximos 7 días, según tu horario laboral. ` +
            'Funcionarán sin internet y con la app cerrada, sujetos a los ajustes de Android.');
        } else {
          await desactivarRecordatoriosRH({ empleado: employee, email: correoCuenta });
@@ -164,7 +164,7 @@
          {modoConsultaOffline && <View style={s.connectionNotice} accessibilityLiveRegion="polite">
            <Ionicons name="cloud-offline-outline" size={17} color={C.amber}/>
            <Text style={s.connectionNoticeText}>
-             {sinInternet === true ? 'Sin conexión · Usando datos guardados' : 'Sin acceso a SAP · Usando datos guardados'}
+             {sinInternet === true ? 'Sin conexión · Usando datos guardados' : 'No se pudo actualizar la información · Usando datos guardados'}
            </Text>
          </View>}
          <View style={s.profile}>
@@ -203,11 +203,8 @@
 
          {policy?.habilitado && <View style={s.reminderCard}>
            <View style={s.reminderHeading}>
-             <Ionicons name="notifications-outline" color={C.red} size={22}/>
-             <View style={{ flex: 1 }}>
-               <Text style={s.sectionTitle}>Recordatorios de asistencia</Text>
-               <Text style={s.reminderSubtitle}>Avisos según tu horario SAP, sin internet y con la app cerrada.</Text>
-             </View>
+             
+             
            </View>
            <Pressable accessibilityRole="button"
              accessibilityState={{ disabled: cambiandoRecordatorios || recordatoriosActivos === null ||
@@ -232,10 +229,10 @@
              </Pressable>
            </View>}
            {recordatoriosActivos && <Text style={s.reminderCaption}>
-             Activados en este teléfono. Se actualizan al abrir la app, con el perfil SAP disponible. Cobertura de siete días.
+             Activados en este teléfono. Se actualizan al abrir la app, con tu perfil laboral actualizado. Cobertura de siete días.
            </Text>}
            {!recordatoriosActivos && modoConsultaOffline && <Text style={s.reminderCaption}>
-             Conéctate a SAP para activarlos por primera vez. Si ya estaban programados, siguen hasta su fecha.
+             Conéctate a internet para activarlos por primera vez. Si ya estaban programados, siguen hasta su fecha.
            </Text>}
            {!!errorRecordatorios && <Text style={s.reminderError}>{errorRecordatorios}</Text>}
          </View>}

@@ -1,36 +1,99 @@
+// Consultas a los dos catalogos OData, con el mismo cliente autenticado de EmployeeSet.
 import api from "../../services/api";
-const BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
-const ODATA = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/";
-const str = x => String(x ?? "").trim();
-async function leer(nombre) {
-  const rows = [], seen = new Set();
-  let params = { $format: "json" };
-  for (let i = 0; i < 30; i++) {
-    const key = JSON.stringify(params);
-    if (seen.has(key)) throw Error("Paginacion repetida: " + nombre);
-    seen.add(key);
-    const {data} = await api.get(ODATA + nombre, {baseURL: BASE, params, timeout: 45000});
-    if (!Array.isArray(data?.d?.results)) throw Error("Formato SAP invalido: " + nombre);
-    rows.push(...data.d.results);
-    if (!data.d.__next) return rows;
-    const next = String(data.d.__next);
-    const index = next.indexOf("?");
-    if (index < 0) throw Error("Paginacion SAP invalida");
-    params = { $format: "json" };
-    for (const part of next.slice(index + 1).split("&")) {
-      const eq = part.indexOf("=");
-      if (eq < 0) continue;
-      const decode = x => decodeURIComponent(x.replace(/\+/g, " "));
-      params[decode(part.slice(0, eq))] = decode(part.slice(eq + 1));
-    }
+import { resolverModulosSAP, normalizarCodigoSAP } from "./sapModuleRules";
+
+const CODIGOS_LOCALES = ["Z001", "Z002"];
+const debug = (evento, detalle) => {
+  if (__DEV__) console.log("[PERMISOS]" + evento, detalle);
+};
+
+const SAP_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const ODATA = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV";
+
+// Nunca seguimos una URL absoluta de __next de SAP: puede referir a un host interno.
+// Solo se reutilizan los parametros de paginacion contra el BTP ya configurado.
+function parametrosDeSiguiente(next) {
+  const texto = String(next ?? "");
+  const pos = texto.indexOf("?");
+  if (pos < 0) throw new Error("Paginacion OData sin parametros");
+  const query = texto.slice(pos + 1);
+  const params = { $format: "json" };
+  for (const parte of query.split("&")) {
+    if (!parte) continue;
+    const indice = parte.indexOf("=");
+    const clave = decodeURIComponent((indice < 0 ? parte : parte.slice(0, indice)).replace(/\+/g, " "));
+    const valor = decodeURIComponent((indice < 0 ? "" : parte.slice(indice + 1)).replace(/\+/g, " "));
+    if (clave) params[clave] = valor;
   }
-  throw Error("Limite de paginas SAP");
+  return params;
 }
-export async function consultarModulosAutorizadosSAP(employee) {
-  const area = str(employee?.personalArea), puesto = str(employee?.positionCode);
-  if (!area || !puesto) return [];
-  const [catalogo, asignaciones] = await Promise.all([leer("CatalogAppSet"), leer("CatalogAppTableSet")]);
-  const disponibles = new Set(catalogo.map(x => str(x.Modulo_App)));
-  return [...new Set(asignaciones.filter(x => str(x.Area) === area && str(x.Puesto) === puesto)
-    .map(x => str(x.Modulo)).filter(x => disponibles.has(x) && ["Z001", "Z002"].includes(x)))];
+
+async function leerColeccionSAP(nombre) {
+  const inicio = Date.now();
+  debug("[ODATA][INICIO]", { servicio: nombre });
+  const registros = [];
+  let params = { $format: "json" };
+  const paginas = new Set();
+  for (let pagina = 0; pagina < 30; pagina++) {
+    const clave = JSON.stringify(params);
+    if (paginas.has(clave)) throw new Error("Paginacion SAP repetida en " + nombre);
+    paginas.add(clave);
+    const respuesta = await api.get(ODATA + "/" + nombre, {
+      baseURL: SAP_BASE,
+      params,
+      timeout: 45000,
+    });
+    const data = respuesta?.data?.d;
+    if (!data || !Array.isArray(data.results)) {
+      debug("[ODATA][FORMATO INVALIDO]", { servicio: nombre, httpStatus: respuesta?.status });
+      throw new Error("SAP devolvio un formato invalido para " + nombre);
+    }
+    registros.push(...data.results);
+    if (registros.length > 10000) throw new Error("Catalogo SAP demasiado grande");
+    const siguiente = data.__next;
+    debug("[ODATA][PAGINA]", {
+      servicio: nombre, pagina: pagina + 1, httpStatus: respuesta?.status,
+      registrosPagina: data.results.length, registrosAcumulados: registros.length,
+      tieneSiguientePagina: !!siguiente,
+    });
+    if (!siguiente) {
+      debug("[ODATA][FINAL]", { servicio: nombre, totalRegistros: registros.length, tiempoMs: Date.now() - inicio });
+      return registros;
+    }
+    params = parametrosDeSiguiente(siguiente);
+  }
+  throw new Error("Exceso de paginas en catalogo SAP " + nombre);
+}
+
+export async function consultarModulosAutorizadosSAP(empleado) {
+  const area = normalizarCodigoSAP(empleado?.personalArea);
+  const puesto = normalizarCodigoSAP(empleado?.positionCode);
+  debug("[SAP][INICIO]", { area, puesto, status: empleado?.status, perfilConfirmado: empleado?.numeroConfirmadoEnSAP === true });
+  // Si el perfil no contiene area o puesto, no hacer peticiones innecesarias.
+  if (!area || !puesto) {
+    debug("[SAP][PERFIL INCOMPLETO]", { tieneArea: !!area, tienePuesto: !!puesto });
+    return [];
+  }
+  try {
+    const [catalogo, asignaciones] = await Promise.all([
+      leerColeccionSAP("CatalogAppSet"),
+      leerColeccionSAP("CatalogAppTableSet"),
+    ]);
+    const autorizados = resolverModulosSAP(empleado, catalogo, asignaciones, CODIGOS_LOCALES);
+    if (__DEV__) {
+      const coincidencias = asignaciones.filter(x =>
+        normalizarCodigoSAP(x?.Area) === area && normalizarCodigoSAP(x?.Puesto) === puesto);
+      debug("[SAP][RESULTADO]", {
+        area, puesto, totalCatalogo: catalogo.length, totalAsignaciones: asignaciones.length,
+        totalCoincidencias: coincidencias.length, autorizados,
+      });
+      if (!autorizados.length) console.warn("[PERMISOS][SAP][SIN MODULOS]", { area, puesto });
+    }
+    return autorizados;
+  } catch (error) {
+    if (__DEV__) console.warn("[PERMISOS][ODATA][ERROR]", {
+      httpStatus: error?.response?.status, code: error?.code,
+    });
+    throw error;
+  }
 }

@@ -14,7 +14,6 @@ import { useOrdenesTecnico } from "../../../src/context/OrdenesTecnicoContext";
 import { Ionicons } from "@expo/vector-icons";
 import Signature from "react-native-signature-canvas";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Print from "expo-print";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
@@ -26,7 +25,8 @@ import {
 } from "../../../src/offline/ordenesTecnicoLocalPatch";
 import { upsertSapQueueItem, processSapQueue } from "../../../src/offline/sapQueue";
 import { buildMantenimientoHtml } from "../../../src/services/templates/buildMantenimientoHtml";
-import { addPageNumbersToPdfBase64 } from "../../../src/services/pdf/addPageNumbersToPdf";
+import { generarPdfMantenimiento } from "../../../src/services/pdf/generarPdfMantenimiento";
+import { optimizarFirmaMantenimiento } from "../../../src/services/pdf/optimizarFirmaMantenimiento";
 import {
   fetchEquipmentType,
   getEquipmentTypeFromOrder,
@@ -1046,13 +1046,8 @@ async function sharePdfItem(item) {
   } catch (e) { Alert.alert("Error al compartir", e?.message || "No se pudo compartir el PDF."); }
 }
 
-async function generateMaintenancePdfFile({ html }) {
-  const result = await Print.printToFileAsync({ html: String(html || ""), base64: true });
-  if (!result?.base64) throw new Error("El PDF se generó vacío. Intenta generar nuevamente la orden.");
-  const pdfBase64Final = await addPageNumbersToPdfBase64(result.base64);
-  if (!pdfBase64Final) throw new Error("No se pudo corregir el PDF final.");
-  await FileSystem.writeAsStringAsync(result.uri, pdfBase64Final, { encoding: FileSystem.EncodingType.Base64 });
-  return { uri: result.uri, base64: pdfBase64Final };
+async function generateMaintenancePdfFile({ html, incluirBase64 = false }) {
+  return generarPdfMantenimiento({ html, incluirBase64 });
 }
 
 export default function PendienteFirmaIndex() {
@@ -1461,10 +1456,12 @@ export default function PendienteFirmaIndex() {
     }, 150);
   };
 
-  const onSignatureOK = (sig) => { 
-      setFirmaDataUrl(sig); 
-      setShowFirmaModal(false); 
-      Alert.alert("Firma capturada", `Lista para ${firmaForOrderIds.length} orden(es).`); 
+  const onSignatureOK = async (sig) => {
+    // Optimizar una sola vez: esta firma se reutiliza para todos los PDFs.
+    const firmaLista = await optimizarFirmaMantenimiento(sig);
+    setFirmaDataUrl(firmaLista);
+    setShowFirmaModal(false);
+    Alert.alert("Firma capturada", `Lista para ${firmaForOrderIds.length} orden(es).`);
   };
   
   const onSignatureEmpty = () => { Alert.alert("Firma vacía", "El cliente no firmó."); };
@@ -1509,7 +1506,10 @@ export default function PendienteFirmaIndex() {
           elapsedMs: pending?.orderElapsedMs ?? Math.max(0, pending?.orderFinishedAtMs - pending?.orderStartedAtMs),
         });
 
-        const pdfResult = await generateMaintenancePdfFile({ html });
+        const pdfResult = await generateMaintenancePdfFile({
+          html,
+          incluirBase64: false, // Vista previa: solo necesitamos el archivo.
+        });
 
         generatedPreviews.push({
           id: `preview_${orderId}_${Date.now()}`,
@@ -1586,21 +1586,53 @@ export default function PendienteFirmaIndex() {
                     elapsedMs: pending?.orderElapsedMs ?? Math.max(0, pending?.orderFinishedAtMs - pending?.orderStartedAtMs),
                   });
 
-                  const pdfResult = await generateMaintenancePdfFile({ html });
+                  // Primero se genera el PDF en disco; todavia no se guarda Base64.
+                  const pdfResult = await generateMaintenancePdfFile({
+                    html,
+                    incluirBase64: false,
+                  });
                   const fileName = buildShortPdfFileName({ tipo, orderId });
 
                   tempPdfsByOrder[orderId] = { orderId, tempUri: pdfResult.uri, fileName, clienteEmail: email, clienteNombre: nombre, clienteCargo: cargo, comentarioCliente: comentario };
-                  if (!pdfResult.base64) throw new Error("El PDF se generó vacío.");
+                  if (!pdfResult?.uri) throw new Error("El PDF no se genero correctamente.");
 
                   toWorkOrders.push({
                     OrderId: orderId, WorkOrderHeader: { Orderid: orderId, Email: email },
                     WorkOrderUserStatusSet: [{ UserStText: "0300", Langu: "ES", Inactive: "" }, { UserStText: "0400", Langu: "ES", Inactive: "X" }],
-                    Attachments: [{ DocId: orderId, FileName: fileName, MimeType: "application/pdf", Base64: pdfResult.base64 }],
+                    Attachments: [{ DocId: orderId, FileName: fileName, MimeType: "application/pdf", Base64: "" }],
                   });
                   setSendProgress((p) => ({ ...p, done: p.done + 1, current: `PDF listo #${orderId}` }));
                 } catch (err) {
                   results.push({ orderId, ok: false, msg: getSapErrorDetail(err, "Fallo armando orden."), fileName: "", uri: "" });
                   setSendProgress((p) => ({ ...p, done: p.done + 1 }));
+                }
+              }
+
+              // Solo al terminar de generar todos los PDF, leer Base64 para el UNICO bulk SAP.
+              // Si algun archivo falla, no se incluye su orden en el paquete.
+              for (let index=toWorkOrders.length-1; index>=0; index--) {
+                const item=toWorkOrders[index];
+                const orderId=String(item?.OrderId || "").trim();
+                const pdf=tempPdfsByOrder[orderId];
+                try {
+                  if (!pdf?.tempUri) throw new Error("Falta el archivo PDF de la orden.");
+                  const info=await FileSystem.getInfoAsync(pdf.tempUri);
+                  if (!info.exists || (typeof info.size==='number' && info.size<200)) throw new Error("Archivo PDF inexistente o incompleto.");
+                  const base64=await FileSystem.readAsStringAsync(pdf.tempUri,{encoding:FileSystem.EncodingType.Base64});
+                  if (!base64 || base64.length<200) throw new Error("PDF vacio o ilegible.");
+                  item.Attachments[0].Base64=base64;
+                } catch (error) {
+                  const msg=getSapErrorDetail(error,"No se pudo leer PDF para SAP.");
+                  let backup=null;
+                  if (pdf?.tempUri) {
+                    try {
+                      backup=await saveFailedSignaturePdf({...pdf,reason:msg});
+                      await FileSystem.deleteAsync(pdf.tempUri,{idempotent:true}).catch(()=>{});
+                    } catch (e) {console.warn("[PENDIENTE_FIRMA] No se pudo respaldar PDF",orderId,e?.message);}
+                  }
+                  results.push({orderId,ok:false,msg,fileName:backup?.fileName||pdf?.fileName||"",uri:backup?.uri||pdf?.tempUri||""});
+                  toWorkOrders.splice(index,1);
+                  delete tempPdfsByOrder[orderId];
                 }
               }
 
@@ -1632,11 +1664,8 @@ export default function PendienteFirmaIndex() {
                 totalOrders: toWorkOrders.length,
               });
 
-              logSapPayload(
-                "[PENDIENTE_FIRMA][BULK_PAYLOAD_FINAL]",
-                bulkPayload,
-                { stripBase64: true }
-              );
+              // Evitar clonar miles de caracteres Base64 para la consola.
+              console.log("[PENDIENTE_FIRMA][BULK_LISTO]",{BulkId:bulkPayload.BulkId,ordenes:toWorkOrders.length});
 
               if (!online) {
                 await upsertSapQueueItem({ type: "PENDIENTE_FIRMA_BULK_0300", orderId: bulkPayload.BulkId, endpoint: workOrderBulkEndpoint, method: "POST", dedupeKey: `PENDIENTE_FIRMA_BULK_0300:${bulkPayload.BulkId}`, payload: bulkPayload });

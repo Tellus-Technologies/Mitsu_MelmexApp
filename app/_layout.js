@@ -5,22 +5,32 @@
  import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
  import * as SplashScreen from 'expo-splash-screen';
 
- import { AuthProvider } from '../src/context/AuthContext';
- import SapEmployeeProvider from '../src/context/SapEmployeeContext';
- import { SapModuleAccessProvider } from '../src/core/permissions/SapModuleAccessContext';
- import { OrdenesTecnicoProvider } from '../src/context/OrdenesTecnicoContext';
- import { UbicacionProvider } from '../src/context/UbicacionContext';
- import { DrawerProvider } from '../src/context/DrawerContext';
- import SideDrawer from '../src/components/SideDrawer';
- import { OfflineProvider } from '../src/offline/OfflineProvider';
- import AnimatedSplashVideo from '../src/components/AnimatedSplashVideo';
- import RHOfflineSyncAgent from '../src/rrhh/components/RHOfflineSyncAgent';
- import RHDelaysPreloadAgent from '../src/rrhh/components/RHDelaysPreloadAgent';
- import RHReminderAgent from '../src/rrhh/components/RHReminderAgent';
+ import { AuthProvider } from "../src/context/AuthContext";
+ import { SapEmployeeProvider } from "../src/context/SapEmployeeContext";
+ import { OrdenesTecnicoProvider } from "../src/context/OrdenesTecnicoContext";
+ import { UbicacionProvider } from "../src/context/UbicacionContext";
+ import { DrawerProvider } from "../src/context/DrawerContext";
+ import SideDrawer from "../src/components/SideDrawer";
+ import { OfflineProvider } from "../src/offline/OfflineProvider";
+ import AnimatedSplashVideo from "../src/components/AnimatedSplashVideo";
+ import RHOfflineSyncAgent from "../src/rrhh/components/RHOfflineSyncAgent";
+ import RHDelaysPreloadAgent from "../src/rrhh/components/RHDelaysPreloadAgent";
+ import RHReminderAgent from "../src/rrhh/components/RHReminderAgent";
+import { SapModuleAccessProvider, useSapModuleAccess } from "../src/core/permissions/SapModuleAccessContext";
 
  SplashScreen.preventAutoHideAsync();
 
- export default function RootLayout() {
+ function AuthorizedRHAgents() {
+  const { loading, moduleCodes } = useSapModuleAccess();
+  if (loading || !moduleCodes.includes("Z002")) return null;
+  return <>
+    <RHOfflineSyncAgent />
+    <RHDelaysPreloadAgent />
+    <RHReminderAgent />
+  </>;
+}
+
+export default function RootLayout() {
    const [appReady, setAppReady] = useState(false);
    const [showAnimatedSplash, setShowAnimatedSplash] = useState(true);
 
@@ -45,10 +55,8 @@
      <OfflineProvider>
        <AuthProvider>
          <SapEmployeeProvider>
-           <SapModuleAccessProvider>
-           <RHOfflineSyncAgent/>
-           <RHDelaysPreloadAgent/>
-           <RHReminderAgent/>
+          <SapModuleAccessProvider>
+            <AuthorizedRHAgents />
            <OrdenesTecnicoProvider>
              <UbicacionProvider>
                <DrawerProvider>
@@ -61,8 +69,8 @@
                </DrawerProvider>
              </UbicacionProvider>
            </OrdenesTecnicoProvider>
-         </SapModuleAccessProvider>
-         </SapEmployeeProvider>
+          </SapModuleAccessProvider>
+        </SapEmployeeProvider>
        </AuthProvider>
      </OfflineProvider>
    </SafeAreaProvider>;
