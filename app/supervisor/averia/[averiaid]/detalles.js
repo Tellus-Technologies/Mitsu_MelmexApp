@@ -21,7 +21,7 @@ import ScrollView from "../../../../src/components/teclado/ScrollConTeclado";
 import { useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Header from "../../../../src/components/Header";
-import api from "../../../../src/services/api";
+import api, { AMBIENTE } from "../../../../src/services/api";
 import { esReciente, TTL } from "../../../../src/offline/frescura";
 import PrestamoSeccion from "../../../../src/components/prestamos/PrestamoSeccion";
 
@@ -170,8 +170,9 @@ function DetallesAveriaSupervisor() {
     return !!(h?.CodeGroup && h?.Coding);
   }
 
+  // Launchpad según el ambiente del build (qas-mitsu / pro-mitsu)
   const CATALOGOS_P_URL =
-    "https://pro-mitsu-ti2dye4u.launchpad.cfapps.us10.hana.ondemand.com/94971020-c396-427a-97c1-57aa50753fd3.comtelluscustomerservice.comtelluscustomerservice/sap/opu/odata/sap/ZSD_CATALOGOS_SRV/CircunstanciaSet?$filter=Catalogo%20eq%20%27P%27";
+    `https://${AMBIENTE === "prd" ? "pro" : "qas"}-mitsu-ti2dye4u.launchpad.cfapps.us10.hana.ondemand.com/94971020-c396-427a-97c1-57aa50753fd3.comtelluscustomerservice.comtelluscustomerservice/sap/opu/odata/sap/ZSD_CATALOGOS_SRV/CircunstanciaSet?$filter=Catalogo%20eq%20%27P%27`;
 
   const fetchCatalogoCausas = async () => {
     try {

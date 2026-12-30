@@ -4,11 +4,12 @@
 import { Platform } from "react-native";
 import * as Location from "expo-location";
 import * as Application from "expo-application";
-import api from "./api";
+import api, { API_URL } from "./api";
 import { codigoModalidadRH, TIPOS_RH, evaluarMarcacionRH, obtenerTurnoDelDia } from "./rhPolicies";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/AttendanceRecordSet";
-const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+// Servidor de la API según el ambiente del build (app.config.js), igual que api.js
+const RH_PRO_BASE = API_URL;
 export const RH_REGISTER_TYPES = TIPOS_RH;
 const pad2 = x => String(x).padStart(2, "0");
 const coord = n => {

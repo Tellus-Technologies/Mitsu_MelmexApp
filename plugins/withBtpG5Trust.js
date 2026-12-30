@@ -8,10 +8,12 @@ const {
 
 const CERT_NAME = "digicert_tls_rsa4096_root_g5.pem";
 
-const NETWORK_XML = `<?xml version="1.0" encoding="utf-8"?>
+// El dominio de la API se recibe de app.config.js (QAS o producción).
+const DOMINIO_DEF = "my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const networkXml = (dominio) => `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="false">my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com</domain>
+        <domain includeSubdomains="false">${dominio}</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/digicert_tls_rsa4096_root_g5" />
@@ -20,7 +22,8 @@ const NETWORK_XML = `<?xml version="1.0" encoding="utf-8"?>
 </network-security-config>
 `;
 
-module.exports = function withBtpG5Trust(config) {
+module.exports = function withBtpG5Trust(config, opciones = {}) {
+  const dominio = String(opciones?.dominio || DOMINIO_DEF).trim();
   config = withAndroidManifest(config, (cfg) => {
     const app = cfg.modResults.manifest.application?.[0];
 
@@ -78,7 +81,7 @@ module.exports = function withBtpG5Trust(config) {
 
       fs.writeFileSync(
         path.join(xmlDir, "network_security_config.xml"),
-        NETWORK_XML,
+        networkXml(dominio),
         "utf8"
       );
 

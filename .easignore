@@ -1,0 +1,20 @@
+node_modules/
+.expo/
+.expo-shared/
+web-build/
+dist/
+.env*
+*.log
+*.tsbuildinfo
+.metro-health-check*
+.DS_Store
+Thumbs.db
+
+# Llaves de cuentas de servicio (Play)
+*play-publisher*.json
+google-service-account*.json
+_to_delete/
+
+# EAS: no subir las carpetas nativas locales (son de QAS); EAS las genera desde app.config.js
+/android
+/ios

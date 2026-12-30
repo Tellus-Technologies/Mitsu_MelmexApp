@@ -3,10 +3,11 @@
 // NO cuenta DayStatus de AttendanceHistorySet ni genera marcaciones.
 // Si SAP responde HTTP 2xx con una lista de resultados VACÍA, el total del mes es 0.
 // No confundir una lista vacía con errores de SAP ni con datos de otra persona.
-import api from "./api";
+import api, { API_URL } from "./api";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/ProcessingDelaysSet";
-const PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+// Servidor de la API según el ambiente del build (app.config.js), igual que api.js
+const PRO_BASE = API_URL;
 const soloNumeros = valor => String(valor ?? "").trim();
 const nominaCanonica = valor => {
   const n = soloNumeros(valor);

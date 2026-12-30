@@ -1,5 +1,5 @@
 // Consultas a los dos catalogos OData, con el mismo cliente autenticado de EmployeeSet.
-import api from "../../services/api";
+import api, { API_URL } from "../../services/api";
 import { resolverModulosSAP, normalizarCodigoSAP } from "./sapModuleRules";
 
 const CODIGOS_LOCALES = ["Z001", "Z002"];
@@ -7,7 +7,8 @@ const debug = (evento, detalle) => {
   if (__DEV__) console.log("[PERMISOS]" + evento, detalle);
 };
 
-const SAP_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+// Servidor de la API según el ambiente del build (app.config.js), igual que api.js
+const SAP_BASE = API_URL;
 const ODATA = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV";
 
 // Nunca seguimos una URL absoluta de __next de SAP: puede referir a un host interno.

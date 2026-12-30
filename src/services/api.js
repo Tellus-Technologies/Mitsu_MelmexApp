@@ -7,10 +7,13 @@ import { instalarInvalidacionPorEscritura } from "../offline/frescura";
 
 const extra = Constants.expoConfig?.extra || {};
 
-// UNA SOLA BASE (BTP PRO)
+// UNA SOLA BASE: la define app.config.js según el ambiente del build
+// (perfil "qas" → my-node-api-qas-01, perfil "prd" → my-node-api-pro-01).
+// Todos los servicios usan esta misma constante; no escribir URLs a mano.
 export const API_URL =
   extra.API_BASE_URL_PROD ||
-  "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+  "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+export const AMBIENTE = extra.AMBIENTE || "qas";
 
 const api = axios.create({
   baseURL: API_URL,

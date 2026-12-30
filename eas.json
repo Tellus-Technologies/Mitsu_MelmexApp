@@ -6,26 +6,50 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "APP_ENV": "qas"
+      }
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "APP_ENV": "qas"
+      }
     },
-    "production": {
+    "qas": {
       "autoIncrement": true,
+      "env": {
+        "APP_ENV": "qas"
+      },
+      "android": {
+        "buildType": "app-bundle"
+      }
+    },
+    "prd": {
+      "autoIncrement": true,
+      "env": {
+        "APP_ENV": "prd"
+      },
       "android": {
         "buildType": "app-bundle"
       }
     }
   },
   "submit": {
-    "production": {
+    "qas": {
       "android": {
         "track": "production",
         "releaseStatus": "completed"
       }
     },
-    "prueba": {
+    "qas-prueba": {
+      "android": {
+        "track": "internal",
+        "releaseStatus": "completed"
+      }
+    },
+    "prd-prueba": {
       "android": {
         "track": "internal",
         "releaseStatus": "completed"

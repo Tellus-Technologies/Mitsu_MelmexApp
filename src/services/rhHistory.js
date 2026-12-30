@@ -3,13 +3,14 @@
 // P10/P20/P15/P25 en la jornada de inicio cuando el horario cruza medianoche.
 // No modifica registros ni hace POST. La opción scheduleDetail es compatible
 // con todos los llamadores anteriores: en horario diurno no cambia nada.
-import api from "./api";
+import api, { API_URL } from "./api";
 import { obtenerTurnoDelDia } from "./rhPolicies";
 import { consolidarJornadasNocturnasRH, esHorarioNocturnoRH,
   movimientosDesdeHistoryRH } from "./rhBusinessRules";
 
 const HISTORY_SET = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/AttendanceHistorySet";
-const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+// Servidor de la API según el ambiente del build (app.config.js), igual que api.js
+const RH_PRO_BASE = API_URL;
 const MAX_PAGES = 80;
 const pad2 = value => String(value).padStart(2, "0");
 const str = value => String(value ?? "").trim();

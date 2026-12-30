@@ -1,10 +1,11 @@
 // src/services/rhJustifications.js
 // Registra el motivo de un retardo (P10) o salida anticipada (P20).
 // No reintenta automáticamente para evitar duplicados si ocurre un timeout.
-import api from "./api";
+import api, { API_URL } from "./api";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/JustificationLogSet";
-const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
+// Servidor de la API según el ambiente del build (app.config.js), igual que api.js
+const RH_PRO_BASE = API_URL;
 
 export function prepararJustificacionRH({ personalNumber, enterDate, enterHour,
   registerType, motivo, comentario, recuperarTiempo = false, idLog = "" }) {
