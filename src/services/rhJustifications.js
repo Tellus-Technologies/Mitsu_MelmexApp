@@ -4,7 +4,7 @@
 import api from "./api";
 
 const ENDPOINT = "/api/odata/ZHMC_ATTENDANCE_MONITORING_SRV/JustificationLogSet";
-const RH_QAS_BASE = "https://my-node-api-qas-01.cfapps.us10-001.hana.ondemand.com";
+const RH_PRO_BASE = "https://my-node-api-pro-01.cfapps.us10-001.hana.ondemand.com";
 
 export function prepararJustificacionRH({ personalNumber, enterDate, enterHour,
   registerType, motivo, comentario, recuperarTiempo = false, idLog = "" }) {
@@ -48,7 +48,7 @@ export async function enviarJustificacionRH(payload) {
   let response;
   try {
     response = await api.post(ENDPOINT, payload, {
-      baseURL: RH_QAS_BASE,
+      baseURL: RH_PRO_BASE,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       timeout: 45000,
     });
@@ -75,7 +75,7 @@ export async function enviarJustificacionRH(payload) {
   const mensaje = String(body?.Message ?? "").trim();
   if (response.status < 200 || response.status >= 300 || response?.data?.error ||
       (estado !== "S" && estado !== "OK")) {
-    const e = Error(mensaje || `SAP no confirmó la justificación (Status: ${estado || "vacío"}).`);
+    const e = Error(mensaje || `No se confirmó la justificación (estado: ${estado || "sin información"}).`);
     e.sapRejected = !!estado && !["S", "OK"].includes(estado);
     e.sapStatus = estado;
     e.sapMessage = mensaje;

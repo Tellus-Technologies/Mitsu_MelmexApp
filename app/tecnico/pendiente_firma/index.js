@@ -25,7 +25,6 @@ import { useOrdenesTecnico } from "../../../src/context/OrdenesTecnicoContext";
 import { Ionicons } from "@expo/vector-icons";
 import Signature from "react-native-signature-canvas";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Print from "expo-print";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
@@ -41,7 +40,8 @@ import { reenviarPdfFirma, erroresEnvioMasivo, nombrePdfSap, refPdfParaCola } fr
 import { ajustesDispositivo, marcarActividad, terminarActividad, pausa } from "../../../src/offline/perfilDispositivo";
 import { resolverUriLocal } from "../../../src/offline/archivosLocales";
 import { registrar as registrarBitacora, PASO } from "../../../src/offline/bitacora";
-import { addPageNumbersToPdfBase64 } from "../../../src/services/pdf/addPageNumbersToPdf";
+import { generarPdfMantenimiento } from "../../../src/services/pdf/generarPdfMantenimiento";
+import { optimizarFirmaMantenimiento } from "../../../src/services/pdf/optimizarFirmaMantenimiento";
 import {
   fetchEquipmentType,
   getEquipmentTypeFromOrder,
@@ -1071,13 +1071,8 @@ async function sharePdfItem(item) {
   } catch (e) { Alert.alert("Error al compartir", e?.message || "No se pudo compartir el PDF."); }
 }
 
-async function generateMaintenancePdfFile({ html }) {
-  const result = await Print.printToFileAsync({ html: String(html || ""), base64: true });
-  if (!result?.base64) throw new Error("El PDF se generó vacío. Intenta generar nuevamente la orden.");
-  const pdfBase64Final = await addPageNumbersToPdfBase64(result.base64);
-  if (!pdfBase64Final) throw new Error("No se pudo corregir el PDF final.");
-  await FileSystem.writeAsStringAsync(result.uri, pdfBase64Final, { encoding: FileSystem.EncodingType.Base64 });
-  return { uri: result.uri, base64: pdfBase64Final };
+async function generateMaintenancePdfFile({ html, incluirBase64 = false }) {
+  return generarPdfMantenimiento({ html, incluirBase64 });
 }
 
 export default function PendienteFirmaIndex() {
@@ -1539,10 +1534,12 @@ export default function PendienteFirmaIndex() {
     }, 150);
   };
 
-  const onSignatureOK = (sig) => { 
-      setFirmaDataUrl(sig); 
-      setShowFirmaModal(false); 
-      Alert.alert("Firma capturada", `Lista para ${firmaForOrderIds.length} orden(es).`); 
+  const onSignatureOK = async (sig) => {
+    // Optimizar una sola vez: esta firma se reutiliza para todos los PDFs.
+    const firmaLista = await optimizarFirmaMantenimiento(sig);
+    setFirmaDataUrl(firmaLista);
+    setShowFirmaModal(false);
+    Alert.alert("Firma capturada", `Lista para ${firmaForOrderIds.length} orden(es).`);
   };
   
   const onSignatureEmpty = () => { Alert.alert("Firma vacía", "El cliente no firmó."); };
@@ -1587,7 +1584,10 @@ export default function PendienteFirmaIndex() {
           elapsedMs: pending?.orderElapsedMs ?? Math.max(0, pending?.orderFinishedAtMs - pending?.orderStartedAtMs),
         });
 
-        const pdfResult = await generateMaintenancePdfFile({ html });
+        const pdfResult = await generateMaintenancePdfFile({
+          html,
+          incluirBase64: false, // Vista previa: solo necesitamos el archivo.
+        });
 
         generatedPreviews.push({
           id: `preview_${orderId}_${Date.now()}`,
@@ -1667,7 +1667,11 @@ export default function PendienteFirmaIndex() {
                     elapsedMs: pending?.orderElapsedMs ?? Math.max(0, pending?.orderFinishedAtMs - pending?.orderStartedAtMs),
                   });
 
-                  const pdfResult = await generateMaintenancePdfFile({ html });
+                  // Primero se genera el PDF en disco; todavia no se guarda Base64.
+                  const pdfResult = await generateMaintenancePdfFile({
+                    html,
+                    incluirBase64: false,
+                  });
                   const fileName = buildShortPdfFileName({ tipo, orderId });
                   const guardado = await saveFailedSignaturePdf({
                     orderId, tempUri: pdfResult.uri, fileName,

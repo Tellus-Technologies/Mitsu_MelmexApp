@@ -34,7 +34,7 @@ const BRAND = {
 };
 
 export default function LoginScreen() {
-  const { user, loginSSO, loading, entrarConCuentaRecordada } = useAuth();
+  const { loginSSO, loading, entrarConCuentaRecordada } = useAuth();
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   // Última cuenta que entró en este teléfono (para volver a entrar sin internet)
@@ -55,6 +55,8 @@ export default function LoginScreen() {
     setEntrando(true);
     try {
       await entrarConCuentaRecordada();
+      // La navegación tras el SSO la hace app/auth.js; esta entrada sin internet no pasa por ahí.
+      router.replace("/inicio");
     } catch (e) {
       setError(String(e?.message || "No se pudo entrar con la cuenta guardada."));
     } finally {
@@ -72,12 +74,6 @@ export default function LoginScreen() {
       ],
     );
   };
-
-  useEffect(() => {
-    if (!loading && user) {
-      router.replace("/inicio");
-    }
-  }, [user, loading]);
 
   const handleLoginSSO = async () => {
     setError("");

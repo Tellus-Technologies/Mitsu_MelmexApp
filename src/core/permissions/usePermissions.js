@@ -1,32 +1,43 @@
-// Acceso a módulos: catálogo de módulos SAP (Z001 Mantenimiento, Z002 RRHH) + código de puesto SAP.
-import {useMemo} from "react";
-import {useAuth} from "../../context/AuthContext";
-import {useSapEmployee} from "../../context/SapEmployeeContext";
-import {useSapModuleAccess} from "./SapModuleAccessContext";
-import {resolveAccess} from "./resolveAccess";
-import {getUserPermissions,getMantenimientoRoute} from "./rolePermissions";
-export function usePermissions(){
-  const {user,loading:authLoading}=useAuth();
-  const {employee,loading:sapLoading}=useSapEmployee();
-  const {moduleCodes,loading:moduleLoading,error:moduleError,refresh:refreshModules}=useSapModuleAccess();
-  return useMemo(()=>{
-    const loading=authLoading || (Boolean(user)&&(sapLoading||moduleLoading));
-    const ready=!loading&&!!user&&!!employee&&!moduleError;
-    const mantenimientoRoute=ready?getMantenimientoRoute(user,employee,moduleCodes):null;
-    // Diagnóstico (solo desarrollo): qué trae SAP y a qué vista manda la app
-    if(__DEV__&&!loading&&user){
-      console.log("[PERMISOS]",JSON.stringify({
-        sesion:user?.email||user?.correo||user?.mail||null,
-        empleadoSap:employee?.personalNumber||null,
-        correoSap:employee?.email||null,
-        position:employee?.position||null,
-        positionCode:employee?.positionCode||null,
-        status:employee?.status||null,
-        modulos:moduleCodes||[],
-        moduleError:moduleError?String(moduleError?.message||moduleError):null,
-        ruta:mantenimientoRoute,
-      }));
-    }
-    return {...resolveAccess(ready?getUserPermissions(user,employee,moduleCodes):[]),loading,isAuthenticated:!authLoading&&!!user,mantenimientoRoute,moduleCodes,moduleError,refreshModules};
-  },[user,employee,authLoading,sapLoading,moduleLoading,moduleCodes,moduleError,refreshModules]);
+// Permisos de navegacion: modulos concedidos por SAP, no por azure_roles.
+import { useEffect, useMemo } from "react";
+import { useAuth } from "../../context/AuthContext";
+import { useSapEmployee } from "../../context/SapEmployeeContext";
+import { useSapModuleAccess } from "./SapModuleAccessContext";
+import { resolveAccess } from "./resolveAccess";
+import { getUserPermissions, getMantenimientoRoute } from "./rolePermissions";
+
+export function usePermissions() {
+  const { user, loading: authLoading } = useAuth();
+  const { employee, loading: employeeLoading } = useSapEmployee();
+  const { moduleCodes, loading: moduleLoading, error: moduleError, source: moduleSource, refresh: refreshModules } = useSapModuleAccess();
+  const access = useMemo(() => {
+    const loading = authLoading || (Boolean(user) && (employeeLoading || moduleLoading));
+    const ready = !loading && Boolean(user) && Boolean(employee) && !moduleError;
+    const access = resolveAccess(ready ? getUserPermissions(user, employee, moduleCodes) : []);
+    return {
+      ...access,
+      loading,
+      isAuthenticated: !authLoading && Boolean(user),
+      mantenimientoRoute: ready ? getMantenimientoRoute(user, employee, moduleCodes) : null,
+      moduleCodes,
+      moduleError,
+      moduleSource,
+      refreshModules,
+    };
+  }, [user, employee, moduleCodes, authLoading, employeeLoading, moduleLoading, moduleError, moduleSource, refreshModules]);
+
+  useEffect(() => {
+    if (__DEV__) console.log("[PERMISOS][FINAL]", {
+      authLoading, employeeLoading, moduleLoading,
+      usuarioDisponible: !!user, empleadoDisponible: !!employee,
+      perfilConfirmado: employee?.numeroConfirmadoEnSAP === true,
+      area: employee?.personalArea, positionCode: employee?.positionCode,
+      status: employee?.status, moduleCodes,
+      permissions: access.permissions, mantenimientoRoute: access.mantenimientoRoute,
+      moduleSource, moduleError: !!moduleError, loading: access.loading,
+      isAuthenticated: access.isAuthenticated,
+    });
+  }, [access, authLoading, employeeLoading, moduleLoading, user, employee, moduleCodes, moduleSource, moduleError]);
+
+  return access;
 }

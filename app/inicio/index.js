@@ -3,6 +3,7 @@
 import React, { useCallback } from "react";
 import {
   View,
+  Alert,
   Text,
   Pressable,
   StyleSheet,
@@ -40,7 +41,13 @@ export default function InicioModulos() {
   if (loading) {
     return (
       <View style={styles.loading}>
-        <ActivityIndicator size="large" color="#0B1F3B" />
+        <ActivityIndicator
+          size="large"
+          color="#0B1F3B"
+        />
+        <Text style={styles.loadingText}>
+          Validando permisos...
+        </Text>
       </View>
     );
   }
@@ -60,19 +67,11 @@ export default function InicioModulos() {
           Elige el apartado en el que deseas trabajar.
         </Text>
 
-        {!can(PERMISSIONS.MANTENIMIENTO.ACCEDER) && !can(PERMISSIONS.RRHH.ACCEDER) && (
-          <View style={styles.card}>
-            <View style={styles.cardContent}>
-              <Text style={styles.cardTitle}>{moduleError || "Sin modulos autorizados"}</Text>
-              <Pressable onPress={refreshModules}><Text style={styles.cardDescription}>Reintentar validacion SAP</Text></Pressable>
-            </View>
-          </View>
-        )}
-
-        {can(PERMISSIONS.MANTENIMIENTO.ACCEDER) &&
-          mantenimientoRoute && (
+        {can(PERMISSIONS.MANTENIMIENTO.ACCEDER) && (
             <Pressable
-              onPress={() => router.push(mantenimientoRoute)}
+              onPress={() => mantenimientoRoute
+                ? router.push(mantenimientoRoute)
+                : Alert.alert("Mantenimiento", "SAP autorizo este modulo, pero tu puesto aun no tiene una pantalla de Mantenimiento configurada.")}
               style={({ pressed }) => [
                 styles.card,
                 pressed && styles.pressed,
@@ -93,7 +92,7 @@ export default function InicioModulos() {
                   Mantenimiento
                 </Text>
                 <Text style={styles.cardDescription}>
-                  Órdenes de servicio, equipos y actividades.
+                  Órdenes de servicio
                 </Text>
               </View>
 
@@ -126,10 +125,7 @@ export default function InicioModulos() {
                 Recursos Humanos
               </Text>
               <Text style={styles.cardDescription}>
-                Asistencia, jornada e incidencias.
-              </Text>
-              <Text style={styles.prototype}>
-                Vistas de prueba
+                Registro y consulta de asistencias
               </Text>
             </View>
 
@@ -139,6 +135,17 @@ export default function InicioModulos() {
               color="#64748B"
             />
           </Pressable>
+        )}
+
+        {!can(PERMISSIONS.MANTENIMIENTO.ACCEDER) && !can(PERMISSIONS.RRHH.ACCEDER) && (
+          <View style={{ padding: 18, backgroundColor: "#FFFFFF", borderRadius: 12 }}>
+            <Text style={{ color: "#0B1F3B", lineHeight: 21 }}>
+              {moduleError || "Tu area y puesto no tienen modulos asignados."}
+            </Text>
+            <Pressable onPress={refreshModules} style={{ marginTop: 14 }}>
+              <Text style={{ color: "#0B1F3B", fontWeight: "700" }}>Reintentar consulta</Text>
+            </Pressable>
+          </View>
         )}
       </View>
     </View>
@@ -154,6 +161,13 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: "#F3F5F8",
+  },
+  loadingText: {
+    marginTop: 14,
+    fontSize: 14,
+    color: "#64748B",
+    fontWeight: "500",
   },
   content: {
     padding: 20,
@@ -212,10 +226,5 @@ const styles = StyleSheet.create({
     color: "#64748B",
     marginTop: 5,
   },
-  prototype: {
-    fontSize: 11,
-    color: "#52796F",
-    fontWeight: "600",
-    marginTop: 8,
-  },
+  
 });

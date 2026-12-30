@@ -44,6 +44,7 @@ function fechasDelPeriodo(desde, hasta) {
 
 const PERFIL_PERMITIDO = [
   "personalNumber", "fullName", "email", "shift", "position", "zone",
+  "personalArea", "positionCode",
   "hourly", "base", "centerOffice", "status", "descriptionStatus",
   "registerType", "authorisedRegister", "centerCode", "scheduleCode",
   "scheduleDetail", "role", "groupPerson", "groupPersonDescription",
@@ -149,7 +150,7 @@ export async function guardarPerfilRHCache({ personalNumber, email, perfil }) {
   if (nominaCanonica(perfil.personalNumber) !== nominaCanonica(personalNumber) ||
       correoCanonico(perfil.email) !== correoCanonico(email) ||
       perfil.numeroConfirmadoEnSAP !== true) {
-    throw new Error("RRHH offline: perfil no confirmado para esta identidad SAP.");
+    throw new Error("No se pudo confirmar el perfil para esta cuenta. Inicia sesión nuevamente.");
   }
   const db = await iniciarBaseRHHOffline();
   const guardadoEn = Date.now();
