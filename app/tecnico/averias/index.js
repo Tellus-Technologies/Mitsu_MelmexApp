@@ -1,4 +1,5 @@
 // app/tecnico/averias/index.js
+import conFuncion from "../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import {
   View,
@@ -136,7 +137,7 @@ const normalize = (s) =>
   String(s || "")
     .trim()
     .toLowerCase();
-export default function AveriaIndexTecnico() {
+function AveriaIndexTecnico() {
   const { user, token } = useAuth();
   const [avisos, setAvisos] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -990,3 +991,6 @@ const styles = StyleSheet.create({
   yearItemTextActive: { color: "#fff" },
   centerContent: { flex: 1, alignItems: "center", justifyContent: "center" },
 });
+
+// Pantalla bloqueada si la funcionalidad 'avisos' está apagada (src/config/funciones.js)
+export default conFuncion("avisos", AveriaIndexTecnico);

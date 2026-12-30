@@ -1,4 +1,5 @@
 // app/tecnico/averias/[averiaid]/detalles.js
+import conFuncion from "../../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useState } from "react";
 import {
   View,
@@ -69,7 +70,7 @@ const formatSapCalendarDate = (value) => {
   return `${day}/${month}/${year}`;
 };
 
-export default function DetallesAveriaTecnico() {
+function DetallesAveriaTecnico() {
   const { averiaid } = useLocalSearchParams();
 
   const [header, setHeader] = useState(null);
@@ -486,3 +487,6 @@ const styles = StyleSheet.create({
   btnSecondaryText: { color: COLORS.accent, fontWeight: "800", fontSize: 13 },
   bottomSpace: { height: 16 },
 });
+
+// Pantalla bloqueada si la funcionalidad 'avisos' está apagada (src/config/funciones.js)
+export default conFuncion("avisos", DetallesAveriaTecnico);

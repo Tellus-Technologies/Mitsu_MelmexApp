@@ -58,6 +58,7 @@ import Header from "../../../src/components/Header";
 import api from "../../../src/services/api";
 import * as FileSystem from "expo-file-system/legacy";
 import { preloadAvisoAveriaCatalogos } from "../../../src/services/avisoAveriaSap";
+import { FUNCIONES } from "../../../src/config/funciones";
 import { 
   buildWorkOrderBulkId,
   // FMS NUEVO - INICIO
@@ -1034,7 +1035,8 @@ export default function ListaOrdenesTecnico() {
 
         if (!alive) return;
 
-        await preloadAvisoAveriaCatalogos(null);
+        // Solo si los avisos están prendidos (src/config/funciones.js)
+        if (FUNCIONES.avisos) await preloadAvisoAveriaCatalogos(null);
       } catch (e) {
         console.log(
           "[ORDENES][AVISO-AVERIA][PRELOAD] No se pudieron precargar catálogos:",

@@ -1,4 +1,5 @@
 // app/tecnico/ordenes/[orderid]/aviso-averia.js
+import conFuncion from "../../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useState, useRef } from "react";
 import {
   View,
@@ -69,7 +70,7 @@ async function ensureFileUri(uri, ext = "jpg") {
   return dest;
 }
 
-export default function AvisoAveriaSapScreen() {
+function AvisoAveriaSapScreen() {
   const params = useLocalSearchParams();
   const rawId = params.orderid || params.id || params.Orderid || params.ordenId || params.orderId || null;
   const orderid = rawId ? String(rawId).trim() : null;
@@ -731,3 +732,6 @@ const styles = StyleSheet.create({
   btnSecondary: { backgroundColor: "#111827", paddingVertical: 14, borderRadius: 12, alignItems: "center", marginTop: 6 },
   btnSecondaryText: { color: "#FFFFFF", fontWeight: "800", fontSize: 14 },
 });
+
+// Pantalla bloqueada si la funcionalidad 'avisos' está apagada (src/config/funciones.js)
+export default conFuncion("avisos", AvisoAveriaSapScreen);

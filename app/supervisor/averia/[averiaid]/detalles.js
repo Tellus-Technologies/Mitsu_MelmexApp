@@ -1,4 +1,5 @@
 // app/supervisor/averia/[averiaid]/detalles.js
+import conFuncion from "../../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useMemo, useState } from "react";
 import { outboxAdd, outboxRemovePendingByKey } from "../../../../src/offline/db";
 import { isOnline } from "../../../../src/offline/net";
@@ -61,7 +62,7 @@ const formatDate = (value) => {
   return d.toLocaleDateString();
 };
 
-export default function DetallesAveriaSupervisor() {
+function DetallesAveriaSupervisor() {
   const { averiaid } = useLocalSearchParams();
 
   const [header, setHeader] = useState(null);
@@ -955,3 +956,6 @@ const styles = StyleSheet.create({
   btnSaveDisabled: { opacity: 0.6 },
   btnSaveText: { color: "#FFF", fontWeight: "900" },
 });
+
+// Pantalla bloqueada si la funcionalidad 'avisos' está apagada (src/config/funciones.js)
+export default conFuncion("avisos", DetallesAveriaSupervisor);

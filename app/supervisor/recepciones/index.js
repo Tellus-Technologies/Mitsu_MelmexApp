@@ -1,5 +1,6 @@
 // app/supervisor/recepciones/index.js
 // Envíos de material en tránsito hacia las órdenes del supervisor
+import conFuncion from "../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useCallback, useEffect, useState } from "react";
 import {
   View,
@@ -41,7 +42,7 @@ const COLORS = {
   danger: "#C62828",
 };
 
-export default function RecepcionesSupervisor() {
+function RecepcionesSupervisor() {
   const { user } = useAuth();
   const correo = String(
     user?.email || user?.correo || user?.preferred_username || user?.upn || user?.username || ""
@@ -355,3 +356,6 @@ const styles = StyleSheet.create({
   },
   retryText: { color: "#fff", fontWeight: "800" },
 });
+
+// Pantalla bloqueada si la funcionalidad 'recepciones' está apagada (src/config/funciones.js)
+export default conFuncion("recepciones", RecepcionesSupervisor);

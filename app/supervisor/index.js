@@ -14,10 +14,11 @@ import {
 
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
+import { FUNCIONES } from "../../src/config/funciones";
 import Header from "../../src/components/Header";
 
 // ====== Datos del menú ======
-const TILES = [
+const TILES_TODAS = [
   {
     key: "ordenes",
     title: "Órdenes de servicio",
@@ -82,6 +83,10 @@ const TILES = [
     onPress: () => router.push("/supervisor/equipos"),
   },
 ];
+
+// Opciones que dependen de una funcionalidad (src/config/funciones.js)
+const FUNCION_DE_TILE = { averia: "avisos", recepciones: "recepciones" };
+const TILES = TILES_TODAS.filter((t) => !FUNCION_DE_TILE[t.key] || FUNCIONES[FUNCION_DE_TILE[t.key]]);
 
 // ====== Tarjeta del menú ======
 function MenuTile({

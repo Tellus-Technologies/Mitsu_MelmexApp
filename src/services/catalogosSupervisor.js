@@ -172,11 +172,16 @@ async function enParalelo(items, fn) {
  * Deja listos en el teléfono: categorías, BOM de cada categoría, consumibles
  * y mecánicos del supervisor. Lo que ya está fresco no se vuelve a pedir.
  */
-export function precargarCatalogosSupervisor({ correo, werks = WERKS_DEF } = {}) {
+export function precargarCatalogosSupervisor({ correo, werks = WERKS_DEF, soloMecanicos = false } = {}) {
   if (enCurso) return enCurso;
   enCurso = (async () => {
     try {
       if (!(await isOnline())) return;
+      // Con avisos / préstamos apagados solo hace falta la lista de mecánicos (reprogramación)
+      if (soloMecanicos) {
+        await fetchMecanicosSupervisor(correo).catch(() => []);
+        return;
+      }
       const t0 = Date.now();
       const [cats] = await Promise.all([
         fetchCategoriasMantto().catch(() => []),

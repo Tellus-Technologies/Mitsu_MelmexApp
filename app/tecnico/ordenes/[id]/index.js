@@ -77,6 +77,7 @@ import ModalesDetalleOrden from "./secciones/ModalesDetalleOrden";
 import { ListaOperacionesAgrupadas } from "./secciones/ListaOperacionesDetalle";
 import PieDetalleOrden from "./secciones/PieDetalleOrden";
 import ConsumiblesFinalizacion from "./secciones/ConsumiblesFinalizacion";
+import { FUNCIONES } from "../../../../src/config/funciones";
 import ComponentesReparacion, {
   componentesComoConsumibles,
 } from "./secciones/ComponentesReparacion";
@@ -1665,13 +1666,16 @@ export default function DetalleOrden() {
   const esOrdenCorrectiva = CLASES_CORRECTIVO.includes(
     String(orden?.order_type || orden?.OrderType || orden?.Ordertype || "").trim().toUpperCase()
   );
+  // Componentes de reparación (Z61): solo si la funcionalidad está prendida.
+  // Apagada, una orden correctiva se cierra con consumibles normales, como en producción.
+  const usaComponentesReparacion = esOrdenCorrectiva && FUNCIONES.componentesReparacion;
   // Lo que se consume en SAP: componentes usados (solo reparación) + consumibles extra
-  const consumiblesFinales = esOrdenCorrectiva
+  const consumiblesFinales = usaComponentesReparacion
     ? [...componentesComoConsumibles(componentesUsados), ...(consumibles || [])].map(
         (r) => ({ ...MOV_REPARACION, ...r }),
       )
     : consumibles;
-  const textoConsumiblesObligatorios = esOrdenCorrectiva
+  const textoConsumiblesObligatorios = usaComponentesReparacion
     ? "Marca al menos un componente usado o agrega un consumible"
     : "Debes agregar al menos un consumible válido";
   const timerStartConfirmed =
@@ -4219,7 +4223,7 @@ export default function DetalleOrden() {
                     }}
                   />
 
-                  {esOrdenCorrectiva ? (
+                  {usaComponentesReparacion ? (
                     <ComponentesReparacion
                       orderId={String(orden?.Orderid || id || "").trim()}
                       operaciones={orden?.operaciones}
@@ -4266,7 +4270,7 @@ export default function DetalleOrden() {
       {/* FMS NUEVO - INICIO: botón Crear aviso reactivado.
           Solo aparece cuando la orden ya se puede trabajar: check-in hecho y TBM/KY
           registrado (estatus 0200 EN PROCESO), y no es Carta No Mantto ni está finalizada. */}
-      {canStartTimer && !ordenSinAviso && (
+      {FUNCIONES.avisos && canStartTimer && !ordenSinAviso && (
       <TouchableOpacity
         style={styles.fab}
         activeOpacity={0.85}

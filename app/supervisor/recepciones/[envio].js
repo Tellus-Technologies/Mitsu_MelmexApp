@@ -1,6 +1,7 @@
 // app/supervisor/recepciones/[envio].js
 // Detalle de un envío en tránsito: comentarios de almacén y confirmación de recepción.
 // La recepción se guarda en la cola del teléfono y se envía a SAP (también sin conexión).
+import conFuncion from "../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useMemo, useState } from "react";
 import {
   View,
@@ -59,7 +60,7 @@ const ESTILO_REC = {
   SIN_CONFIRMAR: { color: COLORS.warning, bg: COLORS.warningSoft, icon: "help-circle" },
 };
 
-export default function DetalleRecepcion() {
+function DetalleRecepcion() {
   const { envio: envioId } = useLocalSearchParams();
   const { user } = useAuth();
   const envio = getEnvio(String(envioId || ""));
@@ -453,3 +454,6 @@ const styles = StyleSheet.create({
   },
   secondaryText: { color: COLORS.accent, fontWeight: "800" },
 });
+
+// Pantalla bloqueada si la funcionalidad 'recepciones' está apagada (src/config/funciones.js)
+export default conFuncion("recepciones", DetalleRecepcion);

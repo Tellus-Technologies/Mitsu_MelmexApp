@@ -1,4 +1,5 @@
 // app/supervisor/averia/[averiaid]/crear-orden-mantto.js
+import conFuncion from "../../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
@@ -189,7 +190,7 @@ function normalizeOpsAndComponents(list, planPlant) {
   });
 }
 
-export default function CrearOrdenMantto() {
+function CrearOrdenMantto() {
   const params = useLocalSearchParams();
   const { averiaid, notifNo, equipment, MaterialLong, shortText, ubicacionObjetoFalla } = params;
   const bomCacheRef = React.useRef({});
@@ -3520,3 +3521,6 @@ const styles = StyleSheet.create({
 
   
 });
+
+// Pantalla bloqueada si la funcionalidad 'crearOrdenDesdeAviso' está apagada (src/config/funciones.js)
+export default conFuncion("crearOrdenDesdeAviso", CrearOrdenMantto);

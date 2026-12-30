@@ -1,4 +1,5 @@
 // app/supervisor/averia/index.js
+import conFuncion from "../../../src/components/conFuncion"; // interruptor de funcionalidad
 import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
@@ -184,7 +185,7 @@ const isNetworkError = (err) => {
   );
 };
 
-export default function NotificacionesAveriaSupervisor() {
+function NotificacionesAveriaSupervisor() {
   // FMS NUEVO - INICIO
   const creaciones = useCreaciones();
   // FMS NUEVO - INICIO
@@ -1086,3 +1087,6 @@ const styles = StyleSheet.create({
   },
   metaText: { fontSize: 12, color: COLORS.text },
 });
+
+// Pantalla bloqueada si la funcionalidad 'avisos' está apagada (src/config/funciones.js)
+export default conFuncion("avisos", NotificacionesAveriaSupervisor);
