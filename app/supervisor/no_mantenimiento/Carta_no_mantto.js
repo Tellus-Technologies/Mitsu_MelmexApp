@@ -1,4 +1,6 @@
-// app/tecnico/ordenes/[orderid]/carta-no-mantenimiento.js
+// app/supervisor/no_mantenimiento/Carta_no_mantto.js
+// Al terminar regresa a las órdenes del SUPERVISOR (antes mandaba a /tecnico/ordenes
+// y el supervisor veía "Sin acceso").
 import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
@@ -203,13 +205,13 @@ export default function CartaNoMantenimientoForm() {
         Alert.alert(
           "Carta guardada en el teléfono",
           `La carta de la orden #${orderId} quedó guardada y se enviará a SAP automáticamente en cuanto haya señal estable (Diagnóstico › Envíos a SAP).`,
-          [{ text: "OK", onPress: () => router.replace("/tecnico/ordenes") }],
+          [{ text: "OK", onPress: () => router.replace("/supervisor/ordenes") }],
         );
       } else {
         Alert.alert(
           "Listo",
           `La orden #${orderId} fue marcada como NO MANTENIMIENTO`,
-          [{ text: "OK", onPress: () => router.replace("/tecnico/ordenes") }],
+          [{ text: "OK", onPress: () => router.replace("/supervisor/ordenes") }],
         );
       }
     } catch (e) {

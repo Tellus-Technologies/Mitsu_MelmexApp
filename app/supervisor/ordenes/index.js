@@ -26,7 +26,16 @@ import Header from "../../../src/components/Header";
 import { router, useFocusEffect } from "expo-router";
 import DateTimePicker from "@react-native-community/datetimepicker";
 
-import { isOnline } from "../../../src/offline/net";
+import { isOnline, subscribeOnline } from "../../../src/offline/net";
+import PanelOffline from "../../../src/components/offline/PanelOffline";
+import {
+  ESTADO_OFFLINE,
+  estadoDeOrden,
+  estadoOrdenesOfflineSupervisor,
+  marcarPrecargaSupervisor,
+  precargaSupervisorEnCurso,
+  subscribePrecargaSupervisor,
+} from "../../../src/offline/estadoOffline";
 import {
   fetchOrdenesSupervisor,
   leerOrdenesSupervisorCache,
@@ -409,12 +418,15 @@ function normalizeOrdenItem(item) {
 const PREFETCH_LIMIT = 25;
 const PREFETCH_CONCURRENCY = 3;
 
-async function prefetchDetallesDeOrdenes(orderIds = [], { force = false } = {}) {
+async function prefetchDetallesDeOrdenes(orderIds = [], { force = false, limite = PREFETCH_LIMIT } = {}) {
   const online = await isOnline();
   if (!online) return;
 
   const unique = Array.from(new Set(orderIds.map((x) => String(x))));
-  const ids = unique.slice(0, PREFETCH_LIMIT);
+  const ids = unique.slice(0, limite);
+  if (!ids.length) return;
+  // Para el panel "Disponibles sin internet": avisa que se está descargando
+  marcarPrecargaSupervisor(+1);
 
   let i = 0;
 
@@ -431,7 +443,11 @@ async function prefetchDetallesDeOrdenes(orderIds = [], { force = false } = {}) 
   };
 
   const workers = Array.from({ length: PREFETCH_CONCURRENCY }, () => worker());
-  await Promise.all(workers);
+  try {
+    await Promise.all(workers);
+  } finally {
+    marcarPrecargaSupervisor(-1);
+  }
 }
 
 /* =========================
@@ -491,6 +507,13 @@ export default function ListaOrdenesSupervisor() {
   });
 
   const [ordenes, setOrdenes] = useState([]);
+  // Qué órdenes mostradas ya se pueden abrir sin internet (lo llena PanelOffline)
+  const [estadoOffline, setEstadoOffline] = useState(null);
+  const [enLinea, setEnLinea] = useState(true);
+  useEffect(() => {
+    isOnline().then(setEnLinea).catch(() => {});
+    return subscribeOnline(setEnLinea);
+  }, []);
   const [loading, setLoading] = useState(true);
 
   const [dateMode, setDateMode] = useState("day");
@@ -1100,6 +1123,37 @@ export default function ListaOrdenesSupervisor() {
             Orden bloqueada por estatus.
           </Text>
         ) : null}
+
+        {(() => {
+          // ¿Se puede abrir sin internet? (igual que en la lista del mecánico)
+          const eo = estadoDeOrden(estadoOffline, item?.orderid);
+          if (!eo) return null;
+          // Periodo fuera del base con señal: se abre normal, no se muestra nada.
+          // Sin señal sólo se avisa de las que NO se pueden abrir.
+          if (!periodoEnBase && enLinea) return null;
+          if (!periodoEnBase && eo !== ESTADO_OFFLINE.SIN) return null;
+          const ok = eo === ESTADO_OFFLINE.COMPLETO;
+          const parcial = eo === ESTADO_OFFLINE.PARCIAL;
+          const c = ok ? "#067647" : parcial ? "#B54708" : "#98A2B3";
+          return (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
+              <Ionicons
+                name={ok ? "cloud-done-outline" : parcial ? "cloud-download-outline" : "cloud-offline-outline"}
+                size={15}
+                color={c}
+              />
+              <Text style={{ fontSize: 12, color: c, fontWeight: "600" }}>
+                {ok
+                  ? "Disponible sin internet"
+                  : parcial
+                    ? "Descarga incompleta"
+                    : enLinea
+                      ? "Se descarga al abrirla"
+                      : "Sin internet: no se puede abrir"}
+              </Text>
+            </View>
+          );
+        })()}
       </TouchableOpacity>
     );
   };
@@ -1607,16 +1661,37 @@ export default function ListaOrdenesSupervisor() {
           data={filteredOrdenes.filter((o) => pasaFiltroTipo(claseOrdenSup(o), tipoFiltro))}
           ListHeaderComponent={
             filteredOrdenes.length > 0 ? (
-              <FiltroTipoOrden
-                ordenes={filteredOrdenes}
-                getClase={claseOrdenSup}
-                value={tipoFiltro}
-                onChange={setTipoFiltro}
-              />
+              <>
+                <PanelOffline
+                  orderIds={filteredOrdenes.map((o) => String(o?.orderid || ""))}
+                  enVentana={periodoEnBase}
+                  online={enLinea}
+                  compacto={dateMode !== "day"}
+                  onEstado={setEstadoOffline}
+                  obtenerEstado={estadoOrdenesOfflineSupervisor}
+                  enCurso={precargaSupervisorEnCurso}
+                  suscribir={subscribePrecargaSupervisor}
+                  // "Descargar": todas las órdenes mostradas, no sólo las primeras 25
+                  onDescargar={() =>
+                    prefetchDetallesDeOrdenes(
+                      filteredOrdenes.map((o) => o?.orderid).filter(Boolean),
+                      { limite: 300 },
+                    )
+                  }
+                />
+                <FiltroTipoOrden
+                  ordenes={filteredOrdenes}
+                  getClase={claseOrdenSup}
+                  value={tipoFiltro}
+                  onChange={setTipoFiltro}
+                />
+              </>
             ) : null
           }
           keyExtractor={(it, idx) => `${String(it.orderid)}-${idx}`}
           renderItem={renderItem}
+          // Repinta las tarjetas cuando cambia lo descargado o la señal
+          extraData={`${estadoOffline?.completas ?? ""}|${estadoOffline?.parciales ?? ""}|${enLinea}|${periodoEnBase}`}
           refreshing={jalando}
           onRefresh={onPull}
           contentContainerStyle={styles.listContent}

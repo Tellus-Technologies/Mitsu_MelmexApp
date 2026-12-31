@@ -11,21 +11,32 @@ import { buildOfflineWindow } from "../../offline/ordenesTecnicoCache";
 
 const fmt = (d) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
 
-export default function PanelOffline({ orderIds = [], enVentana = true, online = true, compacto = false, onDescargar, onEstado }) {
+export default function PanelOffline({
+  orderIds = [],
+  enVentana = true,
+  online = true,
+  compacto = false,
+  onDescargar,
+  onEstado,
+  // Fuente de datos: por defecto la del mecánico; el supervisor pasa la suya
+  obtenerEstado = estadoOrdenesOffline,
+  enCurso = precargaEnCurso,
+  suscribir = subscribeBootstrapSync,
+}) {
   const [estado, setEstado] = useState(null);
   // null = automático (colapsado si ya está todo listo o si el periodo es Semana/Mes);
   // true/false = lo que eligió el usuario tocando el panel
   const [abierto, setAbierto] = useState(null);
   useEffect(() => setAbierto(null), [compacto]);
-  const [activa, setActiva] = useState(precargaEnCurso());
+  const [activa, setActiva] = useState(enCurso());
   const idsKey = orderIds.join("|");
   const vivo = useRef(true);
 
   const revisar = useCallback(async () => {
-    const e = await estadoOrdenesOffline(orderIds);
+    const e = await obtenerEstado(orderIds);
     if (!vivo.current) return;
     setEstado(e);
-    setActiva(precargaEnCurso());
+    setActiva(enCurso());
     onEstado?.(e);
   }, [idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -33,8 +44,8 @@ export default function PanelOffline({ orderIds = [], enVentana = true, online =
     vivo.current = true;
     revisar();
     // Mientras se descarga, se actualiza cada 3 s; si no, cada 20 s
-    const t = setInterval(revisar, precargaEnCurso() ? 3000 : 20000);
-    const unsub = subscribeBootstrapSync(() => revisar());
+    const t = setInterval(revisar, enCurso() ? 3000 : 20000);
+    const unsub = suscribir?.(() => revisar());
     const app = AppState.addEventListener("change", (s) => s === "active" && revisar());
     return () => {
       vivo.current = false;

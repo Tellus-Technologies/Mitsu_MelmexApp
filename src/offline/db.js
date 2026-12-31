@@ -254,6 +254,23 @@ export async function cacheGet(key) {
   }
 }
 
+// Llaves de kv_cache que empiezan con alguno de los prefijos y si traen datos
+// (sin leer ni convertir el valor completo). Para saber qué ya está guardado.
+export async function cacheResumenPorPrefijos(prefijos = []) {
+  if (!prefijos.length) return [];
+  const where = prefijos.map(() => "key LIKE ?").join(" OR ");
+  try {
+    return await getAllAsync(
+      `SELECT key, CASE WHEN value IN ('null','[]','{}','""','') THEN 0 ELSE 1 END AS lleno
+         FROM kv_cache WHERE ${where};`,
+      prefijos.map((x) => `${x}%`),
+    );
+  } catch (e) {
+    console.log("[DB][CACHE] No se pudo resumir", e?.message || e);
+    return [];
+  }
+}
+
 export async function cacheDelete(key) {
   await runAsync(`DELETE FROM kv_cache WHERE key=?;`, [key]);
 }

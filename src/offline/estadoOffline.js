@@ -4,6 +4,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isPrefetchActive } from "./prefetchOrdenesTecnico";
 import { precargaComponentesActiva } from "./componentesTecnicoCache";
+import { cacheResumenPorPrefijos } from "./db";
 
 const DETAIL_PREFIX = "ordenesTecnico:detail:";
 const sinCeros = (v) => String(v ?? "").trim().replace(/^0+(?=\d)/, "");
@@ -57,3 +58,52 @@ export async function estadoOrdenesOffline(orderIds = []) {
 }
 
 export const estadoDeOrden = (estado, orderId) => estado?.porOrden?.[sinCeros(orderId)] || null;
+
+/* =====================================================================
+   SUPERVISOR: misma idea que el mecánico. Una orden se puede abrir sin
+   internet si tiene guardados su encabezado (cache:ordenDetalle:) y sus
+   operaciones (cache:operaciones:). Lo descarga prefetchDetallesDeOrdenes
+   en la lista de órdenes del supervisor.
+   ===================================================================== */
+const SUP_DET = "cache:ordenDetalle:";
+const SUP_OPS = "cache:operaciones:";
+let precargasSupervisor = 0;
+const avisosSupervisor = new Set();
+
+/** La lista de órdenes del supervisor avisa cuándo empieza y termina de descargar */
+export function marcarPrecargaSupervisor(delta) {
+  precargasSupervisor = Math.max(0, precargasSupervisor + delta);
+  avisosSupervisor.forEach((fn) => {
+    try { fn(); } catch {}
+  });
+}
+export const precargaSupervisorEnCurso = () => precargasSupervisor > 0;
+export function subscribePrecargaSupervisor(fn) {
+  avisosSupervisor.add(fn);
+  return () => avisosSupervisor.delete(fn);
+}
+
+export async function estadoOrdenesOfflineSupervisor(orderIds = []) {
+  const ids = [...new Set(orderIds.map(sinCeros).filter(Boolean))];
+  const res = { porOrden: {}, completas: 0, parciales: 0, faltan: 0, total: ids.length, conMateriales: 0 };
+  if (!ids.length) return res;
+  const filas = await cacheResumenPorPrefijos([SUP_DET, SUP_OPS]);
+  const det = new Set();
+  const ops = new Set();
+  for (const f of filas) {
+    const k = String(f?.key || "");
+    if (!Number(f?.lleno)) continue;
+    if (k.startsWith(SUP_DET)) det.add(sinCeros(k.slice(SUP_DET.length)));
+    else if (k.startsWith(SUP_OPS)) ops.add(sinCeros(k.slice(SUP_OPS.length)));
+  }
+  for (const id of ids) {
+    const d = det.has(id);
+    const o = ops.has(id);
+    const estado = d && o ? ESTADO_OFFLINE.COMPLETO : d || o ? ESTADO_OFFLINE.PARCIAL : ESTADO_OFFLINE.SIN;
+    res.porOrden[id] = estado;
+    if (estado === ESTADO_OFFLINE.COMPLETO) res.completas += 1;
+    else if (estado === ESTADO_OFFLINE.PARCIAL) res.parciales += 1;
+    else res.faltan += 1;
+  }
+  return res;
+}
