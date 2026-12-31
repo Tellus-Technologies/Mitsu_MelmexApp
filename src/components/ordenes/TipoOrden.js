@@ -4,6 +4,7 @@ import React, { useMemo } from "react";
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { TIPOS_ORDEN, tipoDeOrden } from "../../utils/tipoOrden";
+import { FUNCIONES } from "../../config/funciones";
 
 /** Chip "🔧 Reparación · SM05" / "🛡 Preventivo · SM02" */
 export function ChipTipoOrden({ clase, compacto = false }) {
@@ -33,10 +34,16 @@ export function FiltroTipoOrden({ ordenes = [], getClase, value = "todas", onCha
     return c;
   }, [ordenes, getClase]);
 
+  // "Correctivo" se oculta mientras los avisos (y su flujo de reparación) estén
+  // apagados (src/config/funciones.js). Si de todos modos llega alguna orden
+  // correctiva de SAP, el botón aparece para poder encontrarla.
+  const mostrarCorrectivo = FUNCIONES.avisos || conteo.reparacion > 0;
   const opciones = [
     { key: "todas", label: "Todas", icon: null, color: "#344054" },
     { key: "preventivo", label: TIPOS_ORDEN.preventivo.label, icon: "shield-checkmark-outline", color: TIPOS_ORDEN.preventivo.color },
-    { key: "reparacion", label: TIPOS_ORDEN.reparacion.label, icon: "construct-outline", color: TIPOS_ORDEN.reparacion.color },
+    ...(mostrarCorrectivo
+      ? [{ key: "reparacion", label: TIPOS_ORDEN.reparacion.label, icon: "construct-outline", color: TIPOS_ORDEN.reparacion.color }]
+      : []),
   ];
 
   return (
