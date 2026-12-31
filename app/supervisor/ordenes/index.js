@@ -450,6 +450,31 @@ async function prefetchDetallesDeOrdenes(orderIds = [], { force = false, limite 
   }
 }
 
+/*
+ * Descarga automática del periodo base (igual que el mecánico): al cargar la
+ * lista se bajan, en segundo plano, encabezado + operaciones de TODAS las
+ * órdenes que todavía no están guardadas. Las que ya están no se vuelven a
+ * pedir (las que cambian las renueva el delta). Primero las más cercanas a hoy.
+ */
+const PREFETCH_LIMIT_AUTO = 400;
+async function prefetchFaltantesBase(items = []) {
+  const hoy = Date.now();
+  const ids = [...items]
+    .filter((x) => x?.orderid)
+    .sort((a, b) => {
+      const da = Math.abs((Number(a?.startdate) || hoy) - hoy);
+      const db = Math.abs((Number(b?.startdate) || hoy) - hoy);
+      return da - db;
+    })
+    .map((x) => String(x.orderid));
+  if (!ids.length) return;
+  const estado = await estadoOrdenesOfflineSupervisor(ids);
+  const faltan = ids.filter((id) => estadoDeOrden(estado, id) !== ESTADO_OFFLINE.COMPLETO);
+  if (!faltan.length) return;
+  console.log(`[ORDENES SUP][OFFLINE] Descargando ${faltan.length} de ${ids.length} órdenes`);
+  await prefetchDetallesDeOrdenes(faltan, { limite: PREFETCH_LIMIT_AUTO });
+}
+
 /* =========================
    Fondo de tarjeta por estatus
    ========================= */
@@ -744,23 +769,17 @@ export default function ListaOrdenesSupervisor() {
           end: atEndOfDay(end),
         });
 
-        if (online && cambiadas) {
-          // Delta: sólo se vuelve a pedir el detalle de las órdenes que cambiaron
-          if (cambiadas.length) prefetchDetallesDeOrdenes(cambiadas, { force: true });
-        } else if (online && normalized.length) {
+        // Delta: el detalle de las órdenes que cambiaron se vuelve a pedir
+        if (online && cambiadas?.length) {
+          prefetchDetallesDeOrdenes(cambiadas, { force: true });
+        }
+        // Descarga automática de todo el periodo base (sólo lo que falte).
+        // Una vez por lista cargada; al reabrir la app vuelve a revisar.
+        if (online && normalized.length) {
           const prefetchKey = `${sStr}|${eStr}|${normalized.length}`;
-
           if (lastPrefetchKeyRef.current !== prefetchKey) {
             lastPrefetchKeyRef.current = prefetchKey;
-
-            const ids = normalized.map((x) => x?.orderid).filter(Boolean);
-
-            /*
-             * Se mantiene el límite actual de 25 detalles.
-             * La lista puede contener más órdenes, pero sólo estas
-             * primeras candidatas intentan precargar detalle + operaciones.
-             */
-            prefetchDetallesDeOrdenes(ids);
+            prefetchFaltantesBase(normalized).catch(() => {});
           }
         }
       } catch (error) {
