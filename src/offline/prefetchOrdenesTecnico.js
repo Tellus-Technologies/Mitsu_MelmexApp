@@ -125,9 +125,17 @@ function isPrefetchedDetailUsable(detail) {
   const operationsWereFetched =
     detail?._prefetch_status?.operaciones === true;
 
+  // Si la dirección o los contactos fallaron (p. ej. se cortó la señal), no se da
+  // por buena: la siguiente precarga la vuelve a pedir. Mismo criterio que el
+  // panel "Disponibles sin internet" (src/offline/estadoOffline.js).
+  const datosClienteOk =
+    detail?._prefetch_status?.addresses !== false &&
+    detail?._prefetch_status?.partners !== false;
+
   return (
     !!orderId &&
     operationsWereFetched &&
+    datosClienteOk &&
     Array.isArray(detail?.operaciones)
   );
 }

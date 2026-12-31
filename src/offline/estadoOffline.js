@@ -42,7 +42,15 @@ export async function estadoOrdenesOffline(orderIds = []) {
         try {
           const d = JSON.parse(raw)?.data || {};
           const ops = Array.isArray(d.operaciones) ? d.operaciones.length : 0;
-          estado = d._prefetch_complete === true && ops > 0 ? ESTADO_OFFLINE.COMPLETO : ESTADO_OFFLINE.PARCIAL;
+          const st = d._prefetch_status;
+          // Se puede abrir sin internet si ya se bajaron sus operaciones, dirección y
+          // contactos. El tipo de equipo NO cuenta: si SAP no lo trae, volver a
+          // descargar no lo arregla y la orden se quedaba en "Descarga incompleta"
+          // para siempre (la precarga ya no la reintentaba).
+          const completa = st
+            ? st.operaciones === true && Array.isArray(d.operaciones) && st.addresses !== false && st.partners !== false
+            : d._prefetch_complete === true && ops > 0;
+          estado = completa ? ESTADO_OFFLINE.COMPLETO : ESTADO_OFFLINE.PARCIAL;
         } catch {
           estado = ESTADO_OFFLINE.PARCIAL;
         }
